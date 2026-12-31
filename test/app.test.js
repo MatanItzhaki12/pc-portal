@@ -238,6 +238,7 @@ test('moving home mid-session takes Tailscale down', async () => {
   const t = await setup({ home: false });
   await t.p.start();
   t.w.network({ home: true });
+  await t.p.tick(); // seen once: could be a blink
   await t.p.tick();
   assert.equal(t.p.view().away, false);
   assert.equal(t.w.state().ts, 'Stopped');
@@ -392,6 +393,38 @@ test('nothing set up: no errors, nothing contacted, and saving keeps routerMac',
   await t.p.queue;
   assert.deepEqual([t.p.view().missing, t.p.view().away, t.p.view().pc], [false, false, 'on']);
   assert.equal(JSON.parse(fs.readFileSync(path.join(t.w.dir, 'config/settings.json'))).routerMac, '02-00-00-00-00-01');
+  await t.done();
+});
+
+test('at home, a silent NAS or a blinking network does not turn Tailscale on', async () => {
+  const t = await setup({ home: true });
+  t.w.nasUp = false;
+  await t.p.start();
+  assert.equal(t.p.view().away, false);
+  let connects = 0;
+  t.p.connect = async () => { connects++; t.p.netKey = t.p.networkKey(); };
+  const real = t.p.networkKey.bind(t.p);
+  const other = () => 'wlan0 192.0.2.1 02:00:00:00:00:77';
+  for (const blink of [1, 2]) { // twice, because the second must not count as "still there"
+    t.p.networkKey = other;
+    await t.p.tick();
+    t.p.networkKey = real;
+    await t.p.tick();
+    assert.equal(connects, 0, `blink ${blink}`);
+  }
+  t.p.networkKey = other;
+  await t.p.tick();
+  await t.p.tick();
+  assert.equal(connects, 1);
+  assert.ok(!t.w.calls('tailscale').some((c) => c[0] === 'up'));
+  await t.done();
+});
+
+test('PC on but Sunshine not yet: starting, not asleep', async () => {
+  const t = await setup({ home: true }, (w) => { w.pcOn = false; });
+  t.p.o.awakePort = t.p.o.nasPort; // something that answers at the PC's address
+  await t.p.start();
+  assert.equal(t.p.view().pc, 'starting');
   await t.done();
 });
 

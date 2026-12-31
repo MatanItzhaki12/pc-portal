@@ -78,6 +78,7 @@ async function world(opts = {}) {
   fs.writeFileSync(path.join(dir, 'config/settings.json'), JSON.stringify({ pcHost: '127.0.0.1', nasHome: '127.0.0.1', nasAway: '127.0.0.1', pcMac: '02:00:00:00:00:10', routerMac: ROUTER, location: 'auto' }));
 
   w.options = {
+    awakePort: 0, // localhost always answers
     dir: path.join(dir, 'config'), flatpak: path.join(bin, 'flatpak'), tailscale: path.join(bin, 'tailscale'),
     moonlightConf: path.join(dir, 'Moonlight.conf'), proc: path.join(dir, 'proc'), sys: path.join(dir, 'sys'),
     pcPort: pc.address().port, nasPort: nas.address().port, wakeTargets: [['127.0.0.1', udp.address().port]],

@@ -49,6 +49,7 @@ class Portal {
       onChange: () => {}, onFocus: () => {},
       menu: null, // (onAction) => ({ send, stop }): the menu over the stream, see menu.js
       leaveTimeout: 6000,
+      awakePort: 135,
       ...opts,
     };
     const saved = readJson(this.file('settings.json'));
@@ -206,14 +207,18 @@ class Portal {
     const route = sys.defaultRoute(this.o.proc);
     if (!route) return { online: false, away: null };
     if (this.settings.location !== 'auto') return { online: true, away: this.settings.location === 'away' };
-    const mac = await sys.gatewayMac(this.o.proc, route);
-    const nas = () => sys.answers(this.settings.nasHome, this.o.nasPort, 2500);
-    // Two tries: Wi-Fi that has only just joined can drop the first one.
+    // Our own router is enough to be home. Its address can be unknown for a moment after the network changed, and
+    // "away" is expensive: it sends everything through Tailscale. So ask a few times before believing that.
     // Without routerMac only our own helper counts, so another network's device at that address does not.
     const router = this.settings.routerMac.toLowerCase().replace(/-/g, ':');
+    let mac = null;
+    for (let i = 0; router && !mac && i < 5; i++) {
+      if (i) await sys.sleep(this.o.pollMs);
+      mac = await sys.gatewayMac(this.o.proc, sys.defaultRoute(this.o.proc) || route);
+    }
     const helper = () => sys.request(`http://${this.settings.nasHome}:${this.o.nasPort}/ping`, { timeout: 2500 })
       .then((r) => String(r.body) === 'pong', () => false);
-    const home = router ? mac === router && ((await nas()) || (await nas())) : (await helper()) || (await helper());
+    const home = router ? mac === router : (await helper()) || (await helper());
     return { online: true, away: !home };
   }
 
@@ -257,10 +262,12 @@ class Portal {
     this.ticking = true;
     try {
       const key = this.networkKey();
-      if (key !== this.netKey) {
-        this.netKey = key;
+      if (key !== this.netKey && key !== this.newKey) {
+        this.newKey = key; // a cable or Wi-Fi that blinks is back by the next look
+      } else if (key !== this.netKey) {
         await this.connect();
       } else if (this.state.online) {
+        this.newKey = null;
         await this.serial(() => this.refresh());
       }
     } finally {
@@ -269,6 +276,8 @@ class Portal {
   }
 
   async pcOffState() {
+    // Windows answers but Sunshine does not: it is still starting. Port 135 is open on every Windows PC at home.
+    if (!this.state.away && this.o.awakePort && (await sys.answers(this.settings.pcHost, this.o.awakePort))) return 'starting';
     const nas = this.state.away ? this.settings.nasAway : this.settings.nasHome;
     return (await sys.answers(nas, this.o.nasPort)) ? 'asleep' : 'unreachable';
   }
@@ -278,7 +287,11 @@ class Portal {
   }
 
   async refresh() {
-    const info = await this.info();
+    let info = await this.info();
+    if (!info && this.state.pc === 'on') { // one lost answer is not a sleeping PC
+      await sys.sleep(this.o.pollMs);
+      info = await this.info();
+    }
     if (this.state.busy) return;
     if (!info) {
       this.appsStale = true;

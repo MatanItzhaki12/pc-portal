@@ -103,7 +103,7 @@ const hours = (m) => (m < 1 ? '' : m < 60 ? `${m} min played` : `${Math.round(m 
 function statusLine(g) {
   if (g.running) return 'Running on your PC now';
   const waiting = {
-    checking: 'Looking for your PC', asleep: 'Your PC is asleep. Play wakes it.', setup: 'Finish the setup under Connection',
+    checking: 'Looking for your PC', asleep: 'Your PC is asleep. Play wakes it.', starting: 'Your PC is on. Sunshine is still starting.', setup: 'Finish the setup under Connection',
     waking: 'Waking your PC', unreachable: state.online ? 'Cannot reach home right now' : 'This device is offline',
   }[state.pc];
   if (waiting) return waiting;
@@ -224,7 +224,7 @@ function drawPc() {
 
 function drawTop() {
   document.querySelectorAll('[data-tab-to]').forEach((b) => b.classList.toggle('on', b.dataset.tabTo === tab));
-  const pc = { checking: ['Looking for PC', 'asleep'], on: ['PC on', ''], asleep: ['PC asleep', 'asleep'], waking: ['PC waking', 'asleep'], unreachable: ['PC unreachable', 'bad'], setup: ['Not set up', 'bad'] }[state.pc];
+  const pc = { checking: ['Looking for PC', 'asleep'], on: ['PC on', ''], asleep: ['PC asleep', 'asleep'], starting: ['PC starting', 'asleep'], waking: ['PC waking', 'asleep'], unreachable: ['PC unreachable', 'bad'], setup: ['Not set up', 'bad'] }[state.pc];
   $('#pc').className = `stat ${pc[1]}`;
   $('#pc').replaceChildren(el('i'), pc[0]);
   $('#where').replaceChildren(...(state.online === false ? ['Offline'] : state.away === null ? [] : [state.away ? 'Away' : 'Home']));

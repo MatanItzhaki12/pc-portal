@@ -128,6 +128,7 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await until(`state.games[0].title === 'Night Courier' && state.games[0].launcherChosen`);
 
   // Library: filter, favourite, search
+  await sleep(300); // the app has just come back to the front
   await press('rb');
   await until(`!document.querySelector('#page-library').hidden`);
   await press('down');
