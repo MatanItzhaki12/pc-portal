@@ -10,7 +10,7 @@ rm -rf build dist
 mkdir -p build/app/resources/app dist/branch
 
 # the app-only tree: what an update replaces
-cp -r app/{main,preload,core,system,plan,tailscale}.js app/updater.py app/package.json app/ui build/app/resources/app/
+cp -r app/{main,menu,preload,core,system,plan,tailscale}.js app/{updater,pad}.py app/package.json app/ui build/app/resources/app/
 sed -i "s/\"version\": \"[0-9.]*\"/\"version\": \"$VERSION\"/" build/app/resources/app/package.json
 grep -q "\"version\": \"$VERSION\"" build/app/resources/app/package.json
 cp app/pc-portal.sh build/app/

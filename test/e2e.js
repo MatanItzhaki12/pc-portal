@@ -122,7 +122,7 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await snap('launcher');
   await press('down');
   await press('a');
-  await until(text('Moonlight is open'));
+  await until(text('together for the menu'));
   await until(`document.querySelector('#overlay').hidden`);
   assert.equal(w.calls('flatpak').filter((c) => c[2] === 'stream')[0].at(-1), 'Tidewater');
   await until(`state.games[0].title === 'Night Courier' && state.games[0].launcherChosen`);
@@ -155,7 +155,7 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
 
   // Play: Moonlight opens, the pad is ignored, we come back
   await press('a');
-  await until(text('Moonlight is open'));
+  await until(text('together for the menu'));
   await press('b');
   await press('start');
   assert.equal(await js('tab'), 'play');
@@ -249,6 +249,47 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await until(`!!document.querySelector('.pin')`);
   await snap('pairing');
   await until(`document.querySelector('#overlay').hidden`);
+
+  // The menu over the stream: its page, driven by the words pad.py prints
+  const menu = new BrowserWindow({ width: 1280, height: 800, useContentSize: true, frame: false, backgroundColor: '#35513a', webPreferences: { preload: path.join(__dirname, '../app/preload.js') } });
+  const did = [];
+  require('electron').ipcMain.removeHandler('do');
+  require('electron').ipcMain.handle('do', (e, name, value) => { did.push([name, value]); });
+  menu.webContents.on('console-message', (e) => { if (e.level === 'error') errors.push(e.message); });
+  await menu.loadFile(path.join(__dirname, '../app/ui/menu.html'));
+  const tell = (m) => menu.webContents.send('state', m);
+  const look = async (name) => {
+    await sleep(400);
+    fs.writeFileSync(path.join(shots, `${name}.png`), (await menu.webContents.capturePage()).toPNG());
+    const bad = await menu.webContents.executeJavaScript(`(() => {
+      const out = [];
+      for (const e of document.querySelectorAll('#menu *')) {
+        const r = e.getBoundingClientRect();
+        if (r.right > 1281 || r.bottom > 801 || r.y < 0) out.push('off screen: ' + e.textContent.trim());
+        if (e.id !== 'game' && getComputedStyle(e).display !== 'inline' && e.scrollWidth > e.clientWidth + 1) out.push('clipped: ' + e.textContent.trim());
+        if (parseFloat(getComputedStyle(e).fontSize) < 16) out.push('small: ' + e.textContent.trim());
+      }
+      const kids = [...document.querySelector('#menu').children].map((e) => e.getBoundingClientRect());
+      kids.forEach((r, i) => { if (i && r.top < kids[i - 1].bottom - 1) out.push('overlap at ' + i); });
+      return out;
+    })()`);
+    assert.deepEqual(bad, [], name);
+    console.log('ok', name);
+  };
+  const steer = async (...words) => { for (const word of words) { tell({ press: word }); await sleep(40); } };
+  tell({ view: { title: names[5], mode: 'balanced', words: '1280 x 800, 60 fps, 25 Mbps', stats: false, battery: { percent: 100, charging: true }, band: '5', live: { delayMs: 12, jitterMs: 21 } } });
+  tell({ show: 'menu' });
+  await look('menu');
+  await steer('down', 'right');
+  await look('menu-mode');
+  await steer('a');
+  await steer('down', 'a', 'down', 'down', 'down', 'a');
+  await look('menu-close');
+  await steer('a', 'b');
+  tell({ show: 'hint' });
+  await look('menu-hint');
+  assert.deepEqual(did, [['mode', 'performance'], ['stats', undefined], ['close', undefined], ['resume', undefined]]);
+  menu.destroy();
 
   assert.deepEqual(errors, []);
   console.log('E2E PASSED');

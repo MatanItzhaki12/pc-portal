@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' file: data:">
+<title>PC Portal menu</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="menu.css">
+</head>
+<body>
+<div id="scrim"></div>
+<div id="door"><div class="halo"></div><div class="ring"></div><div class="inside"></div></div>
+<main id="menu">
+  <div id="top"><span id="time"></span><span id="power"></span></div>
+  <h1 id="game"></h1>
+  <button data-do="resume">Back to game</button>
+  <div id="picture">
+    <button data-do="mode" data-value="quality">Quality</button>
+    <button data-do="mode" data-value="balanced">Balanced</button>
+    <button data-do="mode" data-value="performance">Performance</button>
+  </div>
+  <p id="note"></p>
+  <button data-do="stats"><span>Show stats</span><strong id="stats"></strong></button>
+  <button data-do="mouse"><span>Stick as mouse</span><strong>Switch</strong></button>
+  <button data-do="disconnect"><span>Disconnect</span><strong>Game stays open</strong></button>
+  <button data-do="close"><span>Close game</span><strong id="sure"></strong></button>
+  <div id="link"></div>
+</main>
+<div id="hint"><span class="key">☰</span><span class="key">⧉</span> together opens the menu</div>
+<script src="menu.js"></script>
+</body>
+</html>

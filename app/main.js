@@ -1,7 +1,10 @@
 'use strict';
+if (process.argv.includes('--menu')) return void require('./menu'); // the second process, see there
 const { app, BrowserWindow, ipcMain, screen } = require('electron');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const readline = require('readline');
 const { Portal } = require('./core');
 
 let win;
@@ -37,6 +40,7 @@ function start() {
       win.focus();
       win.webContents.focus();
     },
+    menu: startMenu,
     ...test.portal,
   });
 
@@ -68,6 +72,16 @@ function start() {
     portal.start();
     setInterval(() => portal.tick(), test.tickMs || 5000);
   });
+}
+
+function startMenu(onAction) {
+  const child = spawn(process.execPath, ['--menu', '--no-sandbox', '--ozone-platform=x11'], { env: { ...process.env, DISPLAY: ':0' }, stdio: ['pipe', 'pipe', 'inherit'] });
+  child.on('error', () => {}); // no menu, but the stream works
+  child.stdin.on('error', () => {});
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    try { onAction(JSON.parse(line)); } catch { /* Electron's own chatter */ }
+  });
+  return { send: (m) => child.stdin.writable && child.stdin.write(JSON.stringify(m) + '\n'), stop: () => child.stdin.end() };
 }
 
 // Every way out ends here, so Tailscale is put back before the process goes away.

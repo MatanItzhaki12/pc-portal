@@ -75,7 +75,8 @@ elif action == "stream":
         print("Starting RTSP handshake failed", file=sys.stderr)
         sys.exit(1)
     end = time.time() + s.get("streamSeconds", 0.5)
-    while time.time() < end:
+    save(killed=False)
+    while time.time() < end and not load().get("killed"):
         time.sleep(0.05)
 elif action == "quit":
     save(currentGame=0)

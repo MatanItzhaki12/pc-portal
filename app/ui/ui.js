@@ -306,7 +306,7 @@ const p = (t, className = '') => el('p', { textContent: t, className });
 function overlayContent() {
   const b = state.busy;
   // No animation here: this window stays open behind the stream and should not use the GPU.
-  if (b?.kind === 'streaming') return ['streaming', [h2(`Playing ${b.name}`), p('Moonlight is open. Come back here when you close it.')]];
+  if (b?.kind === 'streaming') return ['streaming', [h2(`Playing ${b.name}`), p('Press ☰ and ⧉ together for the menu.')]];
   const cancel = () => row(button('Cancel', () => send('cancel'), true));
   if (b?.kind === 'waking') return ['waking', link('Waking your PC', `${b.seconds} ${b.seconds === 1 ? 'second' : 'seconds'} so far. ${b.name} starts as soon as it answers.`, false, cancel()), 'link'];
   if (b?.kind === 'stopping') return ['stopping', link('Closing the game on your PC', 'One moment.', true), 'link'];

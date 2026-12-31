@@ -47,12 +47,14 @@ class Portal {
       tsUpTimeout: 30000, tsLoginTimeout: 180000,
       screen: () => ({ width: 1280, height: 800 }),
       onChange: () => {}, onFocus: () => {},
+      menu: null, // (onAction) => ({ send, stop }): the menu over the stream, see menu.js
+      leaveTimeout: 6000,
       ...opts,
     };
     const saved = readJson(this.file('settings.json'));
     this.settings = { ...DEFAULTS };
     for (const k of Object.keys(DEFAULTS)) if (VALID[k].test(saved[k] ?? '')) this.settings[k] = saved[k];
-    this.lib = { apps: [], lastPlayed: {}, minutes: {}, favourites: [], launcher: {}, meta: {}, sounds: true, stats: false, mode: 'balanced', ...readJson(this.file('library.json')) };
+    this.lib = { apps: [], lastPlayed: {}, minutes: {}, favourites: [], launcher: {}, meta: {}, menuHints: 0, sounds: true, stats: false, mode: 'balanced', ...readJson(this.file('library.json')) };
     this.ts = new Tailscale({
       bin: this.o.tailscale, marker: this.file('tailscale-owned'),
       upTimeout: this.o.tsUpTimeout, loginTimeout: this.o.tsLoginTimeout,
@@ -137,6 +139,48 @@ class Portal {
   set(patch) {
     Object.assign(this.state, patch);
     this.o.onChange(this.view());
+    this.menu?.send(this.menuView());
+  }
+
+  // ---- the menu over the stream ----
+
+  menuView() {
+    const v = this.view();
+    const name = this.state.busy?.name || '';
+    return { title: this.lib.meta[name]?.title || name, mode: v.mode, words: v.plan.words, stats: v.stats, battery: v.battery, band: v.band, live: this.live || null };
+  }
+
+  fromMenu({ action, value }) {
+    if (action === 'ready') {
+      this.menu?.send(this.menuView());
+      if (this.lib.menuHints < 3) {
+        this.lib.menuHints++;
+        this.saveLib();
+        this.menu?.send({ hint: true });
+      }
+    } else if (action === 'opened') this.watchLink();
+    else if (action === 'closed') this.menuOpen = false;
+    else if (action === 'stats') this.option('stats'); // the menu has already switched it in Moonlight
+    else if (action === 'mode' && MODES.includes(value)) { this.setMode(value); this.leave('again'); }
+    else if (action === 'disconnect' || action === 'close') this.leave(action);
+  }
+
+  // The menu has pressed Moonlight's quit combo. This says what follows, and helps if Moonlight ignores it.
+  leave(then) {
+    this.after = then;
+    clearTimeout(this.leaving);
+    this.leaving = setTimeout(() => { if (this.moonlight) sys.run(this.o.flatpak, ['kill', sys.MOONLIGHT_ID], { timeout: 5000 }); }, this.o.leaveTimeout);
+  }
+
+  async watchLink() {
+    if (this.menuOpen) return;
+    this.menuOpen = true;
+    while (this.menuOpen && this.menu && !this.closed) {
+      this.live = await sys.ping(this.nas(), this.o.nasPort);
+      this.menu?.send(this.menuView());
+      await sys.sleep(1500);
+    }
+    this.menuOpen = false;
   }
 
   fail(title, text, retry) {
@@ -383,7 +427,6 @@ class Portal {
 
     // "Desktop" tile with id 0 is the placeholder shown before the list was ever loaded.
     const real = appId ? app : this.lib.apps.find((g) => g.name === 'Desktop') || this.lib.apps[0];
-    const chosen = this.view().plan;
     if (replace && info.currentGame && info.currentGame !== real.id) {
       this.set({ busy: { kind: 'stopping', name: real.name }, external: true });
       const quit = await this.moonlightRun(['quit', this.settings.pcHost], { timeout: 45000 });
@@ -394,13 +437,22 @@ class Portal {
     if (title) this.lib.launcher[title] = real.name; // names, because Sunshine changes an id when the cover changes
     this.set({ busy: { kind: 'streaming', name: real.name }, external: true });
     const started = Date.now();
-    const r = await this.moonlightRun(sys.streamArgs(this.settings.pcHost, real.name, chosen, this.lib.stats), { onChild: (c) => { this.moonlight = c; } });
-    this.moonlight = null;
+    this.menu = this.o.menu?.((a) => this.fromMenu(a)) || null;
+    let r;
+    do { // again with other picture settings when the menu asked for that
+      this.after = null;
+      r = await this.moonlightRun(sys.streamArgs(this.settings.pcHost, real.name, this.view().plan, this.lib.stats), { onChild: (c) => { this.moonlight = c; } });
+      clearTimeout(this.leaving);
+      this.moonlight = null;
+    } while (this.after === 'again' && !this.closed);
+    const asked = this.after;
+    this.menu?.stop();
+    this.menu = null;
     if (this.closed) return;
     this.o.onFocus();
     const quick = Date.now() - started < this.o.shortStream;
     this.set({ busy: null, external: false });
-    if (r.code !== 0 || quick) {
+    if (!asked && (r.code !== 0 || quick)) {
       this.fail('The stream did not start', r.code === -1 ? 'Moonlight could not be started. Is it installed?'
         : 'Moonlight closed right away. Check that the PC is awake and paired.', () => this.play(appId));
     } else {
@@ -409,6 +461,7 @@ class Portal {
       this.saveLib();
     }
     await this.serial(() => this.refresh());
+    if (asked === 'close') await this.stopGame();
   }
 
   async wake(app, appId) {
@@ -488,6 +541,7 @@ class Portal {
     this.cancelled = true;
     this.ts.stopped = true;
     this.ts.cancel();
+    this.menu?.stop();
     if (this.moonlight) {
       await sys.run(this.o.flatpak, ['kill', sys.MOONLIGHT_ID], { timeout: 5000 });
       this.moonlight?.kill();

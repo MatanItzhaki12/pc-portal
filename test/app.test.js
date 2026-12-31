@@ -302,6 +302,34 @@ test('Moonlight failing: error with retry, last played unchanged', async () => {
   await t.done();
 });
 
+test('menu over the stream: new picture reconnects, close game ends it on the PC', async () => {
+  const t = await setup({ home: true }, (w) => w.set({ streamSeconds: 30, currentGame: 3 }));
+  const sent = [];
+  let act;
+  let stopped = 0;
+  t.p.o.leaveTimeout = 50; // nobody presses the quit combo here, so the fallback ends Moonlight
+  t.p.o.menu = (onAction) => { act = onAction; return { send: (m) => sent.push(m), stop: () => stopped++ }; };
+  await t.p.start();
+  const streams = () => t.w.calls('flatpak').filter((c) => c[2] === 'stream');
+  const playing = t.p.play(3);
+  await until(() => streams().length === 1);
+  act({ action: 'ready' });
+  assert.ok(sent.some((m) => m.hint));
+  act({ action: 'opened' });
+  await until(() => sent.some((m) => m.live));
+  act({ action: 'closed' });
+  act({ action: 'mode', value: 'performance' });
+  await until(() => streams().length === 2);
+  assert.notEqual(streams()[0].join(), streams()[1].join());
+  assert.equal(stopped, 0);
+  act({ action: 'close' });
+  await playing;
+  assert.equal(stopped, 1);
+  assert.equal(t.p.view().error, null);
+  assert.ok(t.w.calls('flatpak').some((c) => c[2] === 'quit'));
+  await t.done();
+});
+
 test('Moonlight not installed', async () => {
   const t = await setup({ home: true });
   t.p.o.flatpak = '/nonexistent/flatpak';

@@ -102,7 +102,7 @@ async function gatewayMac(proc, route) {
 
 // ---- link test against the NAS helper ----
 
-async function measure(host, port = NAS_PORT, { windowMs = 2500, mb = 16, enough = 75 } = {}) {
+async function ping(host, port = NAS_PORT) {
   try {
     const times = [];
     for (let i = 0; i < 8; i++) {
@@ -112,12 +112,20 @@ async function measure(host, port = NAS_PORT, { windowMs = 2500, mb = 16, enough
       times.push(Number(process.hrtime.bigint() - t) / 1e6);
     }
     const sorted = [...times].sort((a, b) => a - b);
-    const delayMs = sorted[4];
-    const jitterMs = times.slice(1).reduce((s, t, i) => s + Math.abs(t - times[i]), 0) / (times.length - 1);
+    return { delayMs: sorted[4], jitterMs: times.slice(1).reduce((s, t, i) => s + Math.abs(t - times[i]), 0) / (times.length - 1) };
+  } catch {
+    return null;
+  }
+}
+
+async function measure(host, port = NAS_PORT, { windowMs = 2500, mb = 16, enough = 75 } = {}) {
+  try {
+    const delays = await ping(host, port);
+    if (!delays) return null;
     // Wi-Fi dips for seconds at a time and never reads too high, so the best of a few tries is the truth.
     let mbps = 0;
     for (let i = 0; i < 3 && mbps < enough; i++) mbps = Math.max(mbps, (await throughput(`http://${host}:${port}/speed?mb=${mb}`, windowMs)) || 0);
-    return mbps ? { delayMs, jitterMs, mbps } : null;
+    return mbps ? { ...delays, mbps } : null;
   } catch {
     return null;
   }
@@ -334,6 +342,6 @@ async function picture(host, port, name, file) {
 
 module.exports = {
   wifiBand, library, picture,
-  MOONLIGHT_ID, NAS_PORT, sleep, run, request, defaultRoute, gatewayMac, answers, measure, magicPacket, wakeLocal,
+  MOONLIGHT_ID, NAS_PORT, sleep, run, request, defaultRoute, gatewayMac, answers, ping, measure, magicPacket, wakeLocal,
   identity, serverInfo, appList, parseAppXml, boxArt, parseAppList, streamArgs, battery, wifiBars, read,
 };

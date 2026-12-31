@@ -28,6 +28,12 @@ Always start `pc-portal.sh`, not the `pc-portal` binary: the script updates the 
 
 `routerMac` is your home router's. Without it, "home" means the NAS helper answers at `nasHome`.
 
+## Menu while playing
+
+Start + Select (☰ + ⧉) opens a menu over the stream: picture, stats, stick as mouse, disconnect, close game. The
+controller is taken from the game while it is open. It is a second process (`menu.js`, `pad.py`) that draws a gamescope
+overlay on display `:0`, so it only exists in gaming mode and needs `python3` and `xprop`, which SteamOS has.
+
 ## Updates
 
 While the app runs, `updater.py` fetches the `dist` branch over HTTPS, checks its SHA-256 and stages a newer version in `pc-portal.next`.
