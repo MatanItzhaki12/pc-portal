@@ -61,7 +61,12 @@ function move(dx, dy) {
   const [x, y, from] = centre(focused);
   let best = null;
   let bestScore = Infinity;
-  for (const e of focusables()) {
+  // In a scrolled list the next row is out of sight, and the buttons above the list look closer. The list goes first.
+  const list = dy ? focused.closest('#grid, #rows') : null;
+  const all = focusables();
+  const beyond = (e) => { const to = centre(e)[2]; return dy > 0 ? to.top >= from.bottom - 4 : to.bottom <= from.top + 4; };
+  const inList = list ? all.filter((e) => list.contains(e) && beyond(e)) : [];
+  for (const e of inList.length ? inList : all) {
     if (e === focused) continue;
     const [ex, ey, to] = centre(e);
     // Must lie fully beyond the current control's edge in the wanted direction.
@@ -141,7 +146,7 @@ function drawPlay() {
 }
 
 function capsule(g) {
-  const b = el('button', { className: 'capsule art', title: g.title });
+  const b = el('button', { className: 'capsule art', ariaLabel: g.title });
   b.dataset.focus = '1';
   b.dataset.title = g.title;
   b.style.backgroundImage = g.art ? `url("${g.art}")` : blank(g.title);
@@ -228,7 +233,7 @@ function drawTop() {
   $('#pc').className = `stat ${pc[1]}`;
   $('#pc').replaceChildren(el('i'), pc[0]);
   $('#where').replaceChildren(...(state.online === false ? ['Offline'] : state.away === null ? [] : [state.away ? 'Away' : 'Home']));
-  $('#wifi').replaceChildren(...(state.wifi === null ? [] : [el('span', { className: 'bars', title: 'Wi-Fi' },
+  $('#wifi').replaceChildren(...(state.wifi === null ? [] : [el('span', { className: 'bars', ariaLabel: 'Wi-Fi' },
     ...[1, 2, 3, 4].map((n) => { const b = el('b', { className: n <= state.wifi ? 'on' : '' }); b.style.height = `${n * 4}px`; return b; }))]));
   const bat = state.battery;
   if (bat) {

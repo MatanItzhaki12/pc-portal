@@ -127,6 +127,24 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   assert.equal(w.calls('flatpak').filter((c) => c[2] === 'stream')[0].at(-1), 'Tidewater');
   await until(`state.games[0].title === 'Night Courier' && state.games[0].launcherChosen`);
 
+  // Library: up from a scrolled list goes through every row, then to the filters. No mouse tooltips.
+  // In one go, so that no state from the app arrives in between.
+  const up = await js(`(() => {
+    try {
+      const real = state;
+      state = { ...real, games: Array.from({ length: 42 }, (_, i) => ({ ...real.games[0], id: 900 + i, title: 'Game ' + String(i).padStart(2, '0'), running: false, art: null, launchers: [{ id: 900 + i, name: '' }] })) };
+      go('library');
+      focus(document.querySelector('[data-title="Game 37"]'));
+      const rows = [];
+      for (let i = 0; i < 6; i++) { move(0, -1); rows.push(focused.dataset.title || 'filters'); }
+      const tooltips = document.querySelectorAll('[title]').length;
+      state = real;
+      go('play');
+      return { rows, tooltips };
+    } catch (e) { return String(e.stack); }
+  })()`);
+  assert.deepEqual(up, { rows: ['Game 30', 'Game 23', 'Game 16', 'Game 09', 'Game 02', 'filters'], tooltips: 0 });
+
   // Library: filter, favourite, search
   await sleep(300); // the app has just come back to the front
   await press('rb');
