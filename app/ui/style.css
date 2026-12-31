@@ -59,6 +59,7 @@ main section { position: absolute; inset: 0; }
 .portal.shut .glow { opacity: .07; }
 .portal.shut .view { opacity: .35; filter: saturate(.2); }
 .portal.shut .rim { background: var(--dim); opacity: .35; animation: none; }
+body.idle .rim { animation-play-state: paused; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 #portal { left: 758px; top: 2px; transition: transform .42s cubic-bezier(.5, 0, .9, .5); }

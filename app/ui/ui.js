@@ -485,6 +485,7 @@ const REPEATS = new Set(['up', 'down', 'left', 'right']);
 const held = new Map(); // action -> time of next repeat
 let armed = true; // false until every button is let go after Moonlight had them
 
+let lastInput = 0;
 function poll() {
   const down = new Set();
   for (const pad of navigator.getGamepads()) {
@@ -499,6 +500,8 @@ function poll() {
   if (state?.external) armed = false;
   else if (!down.size) armed = true;
   const now = performance.now();
+  if (down.size) lastInput = now;
+  document.body.classList.toggle('idle', now - lastInput > 20000); // rest the glow to save battery
   for (const action of held.keys()) if (!down.has(action)) held.delete(action);
   for (const action of down) {
     const next = held.get(action);
@@ -514,6 +517,7 @@ function poll() {
 
 const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'a', ' ': 'a', Escape: 'b', Backspace: 'b', PageUp: 'lb', PageDown: 'rb', '[': 'lt', ']': 'rt', F1: 'start' };
 addEventListener('keydown', (e) => {
+  lastInput = performance.now();
   // A real or on-screen keyboard can type into the keypad.
   if (local?.type === 'keypad' && (/^[A-Za-z0-9.:-]$/.test(e.key) || e.key === 'Backspace')) {
     local.value = e.key === 'Backspace' ? local.value.slice(0, -1) : (local.value + e.key).slice(0, 64);

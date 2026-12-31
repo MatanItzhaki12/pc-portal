@@ -96,17 +96,17 @@ class Portal {
         title, art: null, hero: null, logo: null, genre: m.genre || '', pad: m.pad || '', launchers: [],
         last: 0, minutes: 0, running: false, favourite: this.lib.favourites.includes(title),
       };
-      t.launchers.push({ id: app.id, name: m.variant || '' });
+      t.launchers.push({ id: app.id, app: app.name, name: m.variant || '' });
       t.art ||= app.art;
       t.hero ||= this.cached(m.hero);
       t.logo ||= this.cached(m.logo);
-      t.last = Math.max(t.last, this.lib.lastPlayed[app.id] || 0);
-      t.minutes += this.lib.minutes[app.id] || 0;
+      t.last = Math.max(t.last, this.lib.lastPlayed[app.name] || 0);
+      t.minutes += this.lib.minutes[app.name] || 0;
       if (app.id && app.id === this.state.runningId) { t.running = true; t.runningId = app.id; }
       tiles.set(title, t);
     }
     for (const t of tiles.values()) {
-      const usual = t.launchers.find((l) => l.id === t.runningId) || t.launchers.find((l) => l.id === this.lib.launcher[t.title]);
+      const usual = t.launchers.find((l) => l.id === t.runningId) || t.launchers.find((l) => l.app === this.lib.launcher[t.title]);
       t.id = (usual || t.launchers[0]).id;
       t.launcherChosen = !!usual || t.launchers.length === 1;
     }
@@ -391,7 +391,7 @@ class Portal {
       if (this.cancelled) return this.set({ busy: null, external: false });
     }
     const title = this.lib.meta[real.name]?.title;
-    if (title) this.lib.launcher[title] = real.id;
+    if (title) this.lib.launcher[title] = real.name; // names, because Sunshine changes an id when the cover changes
     this.set({ busy: { kind: 'streaming', name: real.name }, external: true });
     const started = Date.now();
     const r = await this.moonlightRun(sys.streamArgs(this.settings.pcHost, real.name, chosen, this.lib.stats), { onChild: (c) => { this.moonlight = c; } });
@@ -404,8 +404,8 @@ class Portal {
       this.fail('The stream did not start', r.code === -1 ? 'Moonlight could not be started. Is it installed?'
         : 'Moonlight closed right away. Check that the PC is awake and paired.', () => this.play(appId));
     } else {
-      this.lib.lastPlayed[real.id] = Date.now();
-      this.lib.minutes[real.id] = (this.lib.minutes[real.id] || 0) + Math.round((Date.now() - started) / 60000);
+      this.lib.lastPlayed[real.name] = Date.now();
+      this.lib.minutes[real.name] = (this.lib.minutes[real.name] || 0) + Math.round((Date.now() - started) / 60000);
       this.saveLib();
     }
     await this.serial(() => this.refresh());

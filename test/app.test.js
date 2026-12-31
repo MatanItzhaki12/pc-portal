@@ -71,7 +71,7 @@ test('launchers of one game share a tile, which remembers the last one used', as
     assert.equal(p.view().games.length, 2);
     assert.deepEqual(tile().launchers.map((l) => l.name), ['One', 'Two']);
     assert.equal(tile().launcherChosen, false);
-    p.lib.launcher['Big Game'] = 6;
+    p.lib.launcher['Big Game'] = 'Big Game (Two)';
     assert.deepEqual([tile().id, tile().launcherChosen], [6, true]);
     p.state.runningId = 5;
     assert.deepEqual([p.view().games[0].title, tile().id, tile().running], ['Big Game', 5, true]);
@@ -298,7 +298,7 @@ test('Moonlight failing: error with retry, last played unchanged', async () => {
   assert.deepEqual(t.p.lib.lastPlayed, {});
   t.w.set({ streamFails: false });
   await t.p.tryAgain();
-  await until(() => t.p.lib.lastPlayed[3]);
+  await until(() => t.p.lib.lastPlayed['Hollow Lantern']);
   await t.done();
 });
 
