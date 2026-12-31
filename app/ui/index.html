@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data:">
+<title>PC Portal</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="backdrop"></div>
+<div id="shade"></div>
+
+<header>
+  <div class="brand"><span class="mark"></span>PC Portal</div>
+  <div id="pc" class="pill"></div>
+  <div id="where" class="pill"></div>
+  <div class="grow"></div>
+  <div id="wifi" class="stat"></div>
+  <div id="battery" class="stat"></div>
+  <div id="clock" class="stat"></div>
+</header>
+
+<main>
+  <section id="hero">
+    <div id="cover" class="art"></div>
+    <div id="info">
+      <h1 id="title"></h1>
+      <p id="status"></p>
+      <div class="actions">
+        <button id="play" data-focus></button>
+        <button id="stop" data-focus hidden>Stop game</button>
+      </div>
+      <div id="modes" class="panel">
+        <div class="segments">
+          <button data-focus data-mode="quality">Quality</button>
+          <button data-focus data-mode="balanced">Balanced</button>
+          <button data-focus data-mode="performance">Performance</button>
+        </div>
+        <p id="words"></p>
+        <p id="note" class="dim"></p>
+      </div>
+    </div>
+  </section>
+  <nav id="shelf"></nav>
+</main>
+
+<div id="overlay" hidden><div id="dialog"></div></div>
+
+<footer id="hints"></footer>
+<script src="ui.js"></script>
+</body>
+</html>

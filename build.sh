@@ -1,0 +1,34 @@
+#!/bin/bash
+# Build the release files into dist/. VERSION=1.0.7 ./build.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+VERSION="${VERSION:-1.0.0}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+read -r electron electron_sha < electron.version
+./fetch-electron.sh
+rm -rf build dist
+mkdir -p build/app/resources/app dist/branch
+
+# the app-only tree: what an update replaces
+cp -r app/{main,preload,core,system,plan,tailscale}.js app/updater.py app/package.json app/ui build/app/resources/app/
+sed -i "s/\"version\": \"[0-9.]*\"/\"version\": \"$VERSION\"/" build/app/resources/app/package.json
+grep -q "\"version\": \"$VERSION\"" build/app/resources/app/package.json
+cp app/pc-portal.sh build/app/
+chmod 755 build/app/pc-portal.sh
+
+PYTHONDONTWRITEBYTECODE=1 python3 app/updater.py runtime dev/electron.zip build/pc-portal
+cp -r build/app/. build/pc-portal/
+
+app_file="pc-portal-app-$VERSION.tar.gz"
+pack() { tar --owner=0 --group=0 --mode=u+rwX,go+rX,go-w -czf "$@"; }
+pack "dist/pc-portal-$VERSION-linux-x64.tar.gz" -C build pc-portal
+pack "dist/$app_file" -C build/app pc-portal.sh resources
+pack "dist/pc-portal-nas-helper-$VERSION.tar.gz" -C nas pc_portal_helper.py compose.yaml .env.example
+(cd dist && sha256sum ./*.tar.gz | sed 's# \./# #' > SHA256SUMS)
+
+# the content of the `dist` branch the Deck fetches
+cp "dist/$app_file" dist/branch/
+printf '{"version": "%s", "commit": "%s", "file": "%s", "sha256": "%s", "electron": "%s", "electron_sha256": "%s"}\n' \
+  "$VERSION" "$(git rev-parse HEAD)" "$app_file" "$(sha256sum "dist/$app_file" | cut -d' ' -f1)" "$electron" "$electron_sha" \
+  > dist/branch/manifest.json
+cat dist/SHA256SUMS

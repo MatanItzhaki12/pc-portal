@@ -1,0 +1,23 @@
+services:
+  pc-portal-helper:
+    image: python:3.13-alpine
+    container_name: pc-portal-helper
+    restart: unless-stopped
+    init: true                  # so that stopping the container is quick
+    network_mode: host          # needed for the wake broadcast and the Tailscale address
+    read_only: true
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt:
+      - "no-new-privileges:true"
+    environment:
+      PC_PORTAL_BIND: "${PC_PORTAL_LAN:?set it in .env},${PC_PORTAL_TAILSCALE:?set it in .env}"
+      PC_PORTAL_PC_MAC: "${PC_PORTAL_PC_MAC:?set it in .env}"
+      PC_PORTAL_BROADCAST: "${PC_PORTAL_BROADCAST:?set it in .env}"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./pc_portal_helper.py:/app/pc_portal_helper.py:ro
+    command: ["python3", "-u", "/app/pc_portal_helper.py"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://${PC_PORTAL_LAN}:47900/ping"]
+      interval: 60s

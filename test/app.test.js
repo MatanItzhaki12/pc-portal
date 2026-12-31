@@ -1,0 +1,390 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const { Portal } = require('../app/core');
+const { plan } = require('../app/plan');
+const sys = require('../app/system');
+const { world } = require('./world');
+
+const until = async (fn, ms = 5000) => {
+  for (const end = Date.now() + ms; Date.now() < end; await sys.sleep(20)) if (fn()) return;
+  throw new Error('condition never became true: ' + fn);
+};
+
+async function setup(opts, prepare) {
+  const w = await world(opts);
+  prepare?.(w);
+  const views = [];
+  let focus = 0;
+  const p = new Portal({ ...w.options, onChange: (v) => views.push(v), onFocus: () => focus++ });
+  return { w, p, views, focused: () => focus, done: async () => { await p.shutdown(); w.close(); } };
+}
+
+const marker = (w) => path.join(w.options.dir, 'tailscale-owned');
+
+// ---- the pure choice ----
+
+test('plan: home, fast link', () => {
+  const link = { delayMs: 4, jitterMs: 1, mbps: 300 };
+  assert.deepEqual(['quality', 'balanced', 'performance'].map((m) => plan(m, link).bitrate), [40000, 25000, 15000]);
+  for (const m of ['quality', 'balanced', 'performance']) assert.equal(plan(m, link).words.startsWith('1280 x 800, 60 fps'), true);
+  assert.equal(plan('quality', link).codec, 'auto');
+  assert.equal(plan('balanced', link).codec, 'HEVC');
+});
+
+test('plan: slow link trades what the mode says, with a margin', () => {
+  const link = { delayMs: 30, jitterMs: 3, mbps: 8 };
+  const q = plan('quality', link, true);
+  const perf = plan('performance', link, true);
+  assert.deepEqual([q.width, q.fps], [1280, 30]);
+  assert.equal(perf.fps, 60);
+  assert.ok(perf.width < 1280);
+  for (const x of [q, perf, plan('balanced', link, true)]) assert.ok(x.bitrate < 8000 * 0.75, x.words);
+});
+
+test('plan: unsteady links get more headroom, measurement failure is safe, docked uses 1080p', () => {
+  const steady = plan('balanced', { delayMs: 20, jitterMs: 2, mbps: 20 }, true);
+  const shaky = plan('balanced', { delayMs: 90, jitterMs: 30, mbps: 20 }, true);
+  assert.ok(shaky.bitrate < steady.bitrate);
+  assert.ok(plan('balanced', null, true).bitrate < plan('balanced', null, false).bitrate);
+  assert.equal(plan('balanced', null).codec, 'auto');
+  assert.equal(plan('balanced', { mbps: NaN }).bitrate, plan('balanced', null).bitrate);
+  assert.equal(plan('quality', { delayMs: 2, jitterMs: 0, mbps: 500 }, false, { width: 1920, height: 1080 }).width, 1920);
+  assert.equal(plan('nonsense', null).mode, 'balanced');
+});
+
+// ---- helpers ----
+
+test('parsing: app list, stream arguments, magic packet, Moonlight identity', async () => {
+  const csv = 'Name, ID, HDR Support, App Collection Game, Hidden, Direct Launch, Boxart URL\n"A, ""B""",7,false,false,false,false,"file:///x/7.png"\n"Hidden",8,false,false,true,false,"qrc:/a"\n';
+  assert.deepEqual(sys.parseAppList(csv), [{ id: 7, name: 'A, "B"', art: 'file:///x/7.png' }]);
+  assert.equal(sys.parseAppList('garbage'), null);
+  const args = sys.streamArgs('h', '--evil', plan('balanced', null));
+  assert.deepEqual(args.slice(-3), ['--', 'h', '--evil']);
+  assert.equal(sys.magicPacket('02:00:00:00:00:10').length, 102);
+  const f = path.join(process.env.TMPDIR || '/tmp', `ml-${process.pid}.conf`);
+  fs.writeFileSync(f, '[General]\ncertificate="@ByteArray(-----BEGIN-----\\nabc\\n-----END-----\\n)"\nkey=@ByteArray(k\\n)\n');
+  assert.deepEqual(sys.identity(f), { cert: '-----BEGIN-----\nabc\n-----END-----\n', key: 'k\n' });
+  fs.rmSync(f);
+});
+
+// ---- the app against the fake world ----
+
+test('home: Tailscale untouched, games listed, link measured, stream and remember last played', async () => {
+  const t = await setup({ home: true });
+  await t.p.start();
+  let v = t.p.view();
+  assert.equal(v.away, false);
+  assert.equal(v.pc, 'on');
+  assert.equal(v.games.length, 3);
+  assert.ok(v.link.mbps > 0);
+  await t.p.play(3);
+  const stream = t.w.calls('flatpak').find((c) => c[2] === 'stream');
+  assert.deepEqual(stream.slice(-3), ['--', '127.0.0.1', 'Hollow Lantern']);
+  assert.ok(stream.includes('--bitrate') && stream.includes('1280x800'));
+  v = t.p.view();
+  assert.equal(v.error, null);
+  assert.equal(v.games[0].id, 3);
+  assert.equal(t.focused(), 1);
+  assert.ok(!t.w.calls('tailscale').some((c) => c[0] === 'up'));
+  assert.equal(t.w.packets + t.w.wakes, 0);
+  await t.done();
+});
+
+test('away: Tailscale up at launch with routes, both undone on exit', async () => {
+  const t = await setup({ home: false });
+  await t.p.start();
+  assert.equal(t.p.view().away, true);
+  assert.equal(t.w.state().ts, 'Running');
+  assert.equal(t.w.state().routes, true);
+  assert.equal(t.p.view().pc, 'on');
+  await t.p.shutdown();
+  assert.equal(t.w.state().ts, 'Stopped');
+  assert.equal(t.w.state().routes, false);
+  assert.ok(!fs.existsSync(marker(t.w)));
+  t.w.close();
+});
+
+test('Tailscale already on before launch stays on', async () => {
+  const t = await setup({ home: false }, (w) => w.set({ ts: 'Running', routes: true }));
+  await t.p.start();
+  await t.p.shutdown();
+  assert.equal(t.w.state().ts, 'Running');
+  assert.ok(!t.w.calls('tailscale').some((c) => ['up', 'down', 'set'].includes(c[0])));
+  t.w.close();
+});
+
+test('Tailscale already on without routes: only the route setting is put back', async () => {
+  const t = await setup({ home: false }, (w) => w.set({ ts: 'Running' }));
+  await t.p.start();
+  await t.p.shutdown();
+  assert.deepEqual([t.w.state().ts, t.w.state().routes], ['Running', false]);
+  t.w.close();
+});
+
+test('Tailscale needs sign in: link shown, and it continues after signing in', async () => {
+  const t = await setup({ home: false }, (w) => w.set({ ts: 'NeedsLogin' }));
+  const done = t.p.start();
+  await until(() => t.p.view().login?.url === 'https://login.tailscale.com/a/fake123');
+  t.w.set({ ts: 'Stopped' }); // signed in on the phone
+  await done;
+  assert.equal(t.p.view().login, null);
+  assert.equal(t.p.view().pc, 'on');
+  await t.done();
+});
+
+test('Tailscale sign in skipped: no hang, marker cleaned on exit', async () => {
+  const t = await setup({ home: false }, (w) => w.set({ ts: 'NeedsLogin' }));
+  const done = t.p.start();
+  await until(() => t.p.view().login);
+  t.p.cancel();
+  await done;
+  assert.equal(t.p.view().login, null);
+  await t.p.shutdown();
+  assert.ok(!fs.existsSync(marker(t.w)));
+  t.w.close();
+});
+
+test('closing while Tailscale is still connecting leaves nothing behind', async () => {
+  const t = await setup({ home: false }, (w) => w.set({ ts: 'NeedsLogin' }));
+  t.p.start();
+  await until(() => t.p.view().login);
+  await t.p.shutdown();
+  await t.p.queue;
+  assert.ok(!fs.existsSync(marker(t.w)));
+  assert.notEqual(t.w.state().ts, 'Running');
+  t.w.close();
+});
+
+test('away with sign in skipped: Play explains instead of trying to wake', async () => {
+  const t = await setup({ home: false }, (w) => w.set({ ts: 'NeedsLogin' }));
+  const done = t.p.start();
+  await until(() => t.p.view().login);
+  t.p.cancel();
+  await done;
+  await t.p.play(0);
+  assert.equal(t.p.view().error.title, 'Not connected to home');
+  assert.equal(t.w.wakes + t.w.packets, 0);
+  await t.done();
+});
+
+test('crash cleanup at the next start: home turns a leftover Tailscale off', async () => {
+  const t = await setup({ home: true }, (w) => {
+    w.set({ ts: 'Running', routes: true });
+    fs.writeFileSync(marker(w), 'down\nroutes\n');
+  });
+  await t.p.start();
+  assert.deepEqual([t.w.state().ts, t.w.state().routes], ['Stopped', false]);
+  assert.ok(!fs.existsSync(marker(t.w)));
+  await t.done();
+});
+
+test('a failing "down" keeps the marker for a retry', async () => {
+  const t = await setup({ home: false });
+  await t.p.start();
+  t.w.set({ downFails: true });
+  await t.p.shutdown();
+  assert.ok(fs.existsSync(marker(t.w)));
+  t.w.close();
+});
+
+test('moving home mid-session takes Tailscale down', async () => {
+  const t = await setup({ home: false });
+  await t.p.start();
+  t.w.network({ home: true });
+  await t.p.tick();
+  assert.equal(t.p.view().away, false);
+  assert.equal(t.w.state().ts, 'Stopped');
+  await t.done();
+});
+
+test('PC off at home: broadcast wake, wait, then stream', async () => {
+  const t = await setup({ home: true }, (w) => { w.pcOn = false; });
+  await t.p.start();
+  assert.equal(t.p.view().pc, 'asleep');
+  await t.p.play(0);
+  assert.ok(t.w.packets >= 1);
+  assert.equal(t.w.wakes, 0);
+  assert.ok(t.views.some((v) => v.busy?.kind === 'waking'));
+  assert.equal(t.w.calls('flatpak').find((c) => c[2] === 'stream').at(-1), 'Desktop');
+  assert.equal(t.p.view().error, null);
+  await t.done();
+});
+
+test('PC off while away: the NAS helper wakes it', async () => {
+  const t = await setup({ home: false }, (w) => { w.pcOn = false; });
+  await t.p.start();
+  await t.p.play(0);
+  assert.ok(t.w.wakes >= 1);
+  assert.equal(t.w.packets, 0);
+  assert.ok(t.w.calls('flatpak').some((c) => c[2] === 'stream'));
+  await t.done();
+});
+
+test('PC never answers: clear error, no stream', async () => {
+  const t = await setup({ home: true }, (w) => { w.pcOn = false; w.wakeTurnsPcOn = false; });
+  await t.p.start();
+  await t.p.play(0);
+  const v = t.p.view();
+  assert.equal(v.error.title, 'The PC did not wake up');
+  assert.equal(v.busy, null);
+  assert.ok(!t.w.calls('flatpak').some((c) => c[2] === 'stream'));
+  await t.done();
+});
+
+test('waking can be cancelled', async () => {
+  const t = await setup({ home: true }, (w) => { w.pcOn = false; w.wakeTurnsPcOn = false; });
+  await t.p.start();
+  const done = t.p.play(0);
+  await until(() => t.p.view().busy?.kind === 'waking');
+  t.p.cancel();
+  await done;
+  assert.deepEqual([t.p.view().busy, t.p.view().error], [null, null]);
+  await t.done();
+});
+
+test('Moonlight failing: error with retry, last played unchanged', async () => {
+  const t = await setup({ home: true }, (w) => w.set({ streamFails: true }));
+  await t.p.start();
+  await t.p.play(3);
+  assert.equal(t.p.view().error.title, 'The stream did not start');
+  assert.equal(t.p.view().external, false);
+  assert.deepEqual(t.p.lib.lastPlayed, {});
+  t.w.set({ streamFails: false });
+  await t.p.tryAgain();
+  await until(() => t.p.lib.lastPlayed[3]);
+  await t.done();
+});
+
+test('Moonlight not installed', async () => {
+  const t = await setup({ home: true });
+  t.p.o.flatpak = '/nonexistent/flatpak';
+  await t.p.start();
+  assert.equal(t.p.view().error.title, 'Moonlight is missing');
+  await t.done();
+});
+
+test('first run: not paired, PIN shown and passed to Moonlight, then games appear', async () => {
+  const t = await setup({ home: true }, (w) => w.set({ paired: false }));
+  await t.p.start();
+  assert.equal(t.p.view().paired, false);
+  await t.p.pair();
+  const call = t.w.calls('flatpak').find((c) => c[2] === 'pair');
+  const pin = t.views.find((v) => v.pairing).pairing.pin;
+  assert.match(pin, /^\d{4}$/);
+  assert.deepEqual(call.slice(-2), ['--pin', pin]);
+  assert.equal(t.p.view().paired, true);
+  assert.equal(t.p.view().games.length, 3);
+  await t.done();
+});
+
+test('running session: resume first, stop game quits it', async () => {
+  const t = await setup({ home: true }, (w) => w.set({ currentGame: 2 }));
+  await t.p.start();
+  assert.deepEqual([t.p.view().games[0].id, t.p.view().games[0].running], [2, true]);
+  await t.p.stopGame();
+  assert.equal(t.p.view().runningId, 0);
+  await t.done();
+});
+
+test('offline: nothing is changed', async () => {
+  const t = await setup({ online: false });
+  await t.p.start();
+  assert.equal(t.p.view().pc, 'unreachable');
+  assert.deepEqual(t.w.calls('tailscale'), []);
+  await t.done();
+});
+
+test('settings are validated; mode is remembered', async () => {
+  const t = await setup({ home: true });
+  assert.equal(t.p.saveSettings({ pcHost: '-oops' }).ok, false);
+  assert.equal(t.p.saveSettings({ pcMac: 'zz' }).ok, false);
+  t.p.setMode('quality');
+  assert.equal(new Portal(t.w.options).view().mode, 'quality');
+  await t.done();
+});
+
+test('nothing set up: no errors, nothing contacted, and saving keeps routerMac', async () => {
+  const t = await setup({ home: true }, (w) => fs.writeFileSync(path.join(w.dir, 'config/settings.json'), '{"routerMac":"02-00-00-00-00-01"}'));
+  await t.p.start();
+  await t.p.tick();
+  await t.p.play(0);
+  await t.p.pair();
+  const v = t.p.view();
+  assert.deepEqual([v.missing, v.pc, v.error, v.settings.pcHost], [true, 'setup', null, '']);
+  assert.deepEqual([t.w.calls('flatpak'), t.w.calls('tailscale'), t.w.wakes + t.w.packets], [[], [], 0]);
+  t.p.saveSettings({ pcHost: '127.0.0.1' });
+  t.p.saveSettings({ pcMac: '02:00:00:00:00:10', nasHome: '127.0.0.1', nasAway: '127.0.0.1' });
+  await t.p.queue;
+  assert.deepEqual([t.p.view().missing, t.p.view().away, t.p.view().pc], [false, false, 'on']);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(t.w.dir, 'config/settings.json'))).routerMac, '02-00-00-00-00-01');
+  await t.done();
+});
+
+test('no routerMac: the NAS helper alone says we are home', async () => {
+  const t = await setup({ home: true }, (w) => {
+    const file = path.join(w.dir, 'config/settings.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), routerMac: '' }));
+  });
+  await t.p.start();
+  assert.equal(t.p.view().away, false);
+  t.w.nasUp = false;
+  await t.p.connect();
+  assert.equal(t.p.view().away, true);
+  await t.done();
+});
+
+test('a staged update is reported', async () => {
+  const t = await setup({ home: true });
+  const next = path.join(t.w.dir, 'next.json');
+  t.p.o.nextPackage = next;
+  fs.writeFileSync(next, '{"version":"1.0.9"}');
+  await t.p.tick();
+  assert.equal(t.p.view().update, '1.0.9');
+  await t.done();
+});
+
+// ---- the wrapper script ----
+
+async function wrapper(w, script, signal) {
+  const fakeApp = path.join(w.dir, 'app.sh');
+  fs.writeFileSync(fakeApp, `#!/bin/bash\n${script}\n`, { mode: 0o755 });
+  const env = { ...process.env, XDG_CONFIG_HOME: path.join(w.dir, 'xdg'), PCP_TAILSCALE: w.options.tailscale, PCP_APP: fakeApp };
+  const child = spawn(path.join(__dirname, '../app/pc-portal.sh'), [], { env, stdio: 'ignore' });
+  const closed = new Promise((r) => child.on('close', (code) => r(code)));
+  if (signal) { await until(() => fs.existsSync(path.join(w.dir, 'ready'))); child.kill(signal); }
+  return closed;
+}
+
+const leaveOn = (w) => `mkdir -p "$XDG_CONFIG_HOME/pc-portal"; printf 'down\\nroutes\\n' > "$XDG_CONFIG_HOME/pc-portal/tailscale-owned"; touch "${w.dir}/ready"`;
+
+test('wrapper: a crashed app still gets Tailscale turned off', async () => {
+  const w = await world();
+  w.set({ ts: 'Running', routes: true });
+  const code = await wrapper(w, `${leaveOn(w)}; kill -KILL $$`);
+  assert.equal(code, 137);
+  assert.deepEqual([w.state().ts, w.state().routes], ['Stopped', false]);
+  assert.ok(!fs.existsSync(path.join(w.dir, 'xdg/pc-portal/tailscale-owned')));
+  w.close();
+});
+
+test('wrapper: SIGTERM reaches the app, then cleans up', async () => {
+  const w = await world();
+  w.set({ ts: 'Running' });
+  await wrapper(w, `trap 'sleep 0.3; touch "${w.dir}/stopped"; exit 0' TERM; ${leaveOn(w)}; while true; do sleep 0.05; done`, 'SIGTERM');
+  assert.ok(fs.existsSync(path.join(w.dir, 'stopped')));
+  assert.equal(w.state().ts, 'Stopped');
+  w.close();
+});
+
+test('wrapper: no marker, Tailscale left alone', async () => {
+  const w = await world();
+  w.set({ ts: 'Running' });
+  await wrapper(w, 'exit 0');
+  assert.equal(w.state().ts, 'Running');
+  assert.deepEqual(w.calls('tailscale'), []);
+  w.close();
+});

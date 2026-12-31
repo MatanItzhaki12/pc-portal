@@ -1,0 +1,419 @@
+'use strict';
+// The app's behaviour. No Electron here, so it is tested with plain node.
+const fs = require('fs');
+const path = require('path');
+const { randomInt } = require('crypto');
+const { pathToFileURL, fileURLToPath } = require('url');
+const sys = require('./system');
+const { plan, MODES } = require('./plan');
+const { Tailscale } = require('./tailscale');
+
+// Empty until ~/.config/pc-portal/settings.json or the Settings page fills them in.
+const DEFAULTS = { pcHost: '', pcMac: '', nasHome: '', nasAway: '', routerMac: '', location: 'auto' };
+const REQUIRED = ['pcHost', 'pcMac', 'nasHome', 'nasAway'];
+const INSTALL = path.resolve(__dirname, '../..'); // <install>/resources/app/core.js
+
+const VALID = {
+  pcHost: /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/,
+  pcMac: /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/,
+  nasHome: /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/,
+  nasAway: /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/,
+  routerMac: /^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/,
+  location: /^(auto|home|away)$/,
+};
+
+const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
+
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file + '.tmp', JSON.stringify(value, null, 2));
+  fs.renameSync(file + '.tmp', file);
+}
+
+class Portal {
+  constructor(opts) {
+    const home = process.env.HOME || '';
+    this.o = {
+      dir: path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'pc-portal'),
+      flatpak: 'flatpak',
+      tailscale: '/opt/tailscale/tailscale',
+      moonlightConf: path.join(home, '.var/app', sys.MOONLIGHT_ID, 'config/Moonlight Game Streaming Project/Moonlight.conf'),
+      proc: '/proc', sys: '/sys',
+      version: require('./package.json').version,
+      nextPackage: path.join(`${INSTALL}.next`, 'resources/app/package.json'), // staged by updater.py
+      pcPort: 47989, nasPort: sys.NAS_PORT,
+      wakeTargets: null,
+      wakeTimeout: 180000, wakeResend: 15000, pollMs: 2000, shortStream: 10000, speedWindow: 4000,
+      tsUpTimeout: 30000, tsLoginTimeout: 180000,
+      screen: () => ({ width: 1280, height: 800 }),
+      onChange: () => {}, onFocus: () => {},
+      ...opts,
+    };
+    const saved = readJson(this.file('settings.json'));
+    this.settings = { ...DEFAULTS };
+    for (const k of Object.keys(DEFAULTS)) if (VALID[k].test(saved[k] ?? '')) this.settings[k] = saved[k];
+    this.lib = { apps: [], lastPlayed: {}, mode: 'balanced', ...readJson(this.file('library.json')) };
+    this.ts = new Tailscale({
+      bin: this.o.tailscale, marker: this.file('tailscale-owned'),
+      upTimeout: this.o.tsUpTimeout, loginTimeout: this.o.tsLoginTimeout,
+    });
+    this.state = {
+      away: null, online: true, pc: 'checking', runningId: 0, paired: null, pairing: null, busy: null, error: null,
+      login: null, measuring: false, link: null, external: false, battery: null, wifi: null,
+      version: this.o.version, update: this.stagedVersion(),
+    };
+    this.netKey = null;
+    this.queue = Promise.resolve();
+    this.cancelled = false;
+    this.moonlight = null;
+    this.closed = false;
+  }
+
+  file(name) { return path.join(this.o.dir, name); }
+
+  stagedVersion() { return readJson(this.o.nextPackage).version || null; }
+
+  get missing() { return REQUIRED.some((k) => !this.settings[k]); }
+
+  view() {
+    const s = this.state;
+    const apps = this.lib.apps.length ? this.lib.apps : [{ id: 0, name: 'Desktop', art: null }];
+    const last = this.lib.lastPlayed;
+    const games = [...apps]
+      .sort((a, b) => (last[b.id] || 0) - (last[a.id] || 0))
+      .map((g) => ({ ...g, running: g.id !== 0 && g.id === s.runningId }));
+    games.sort((a, b) => b.running - a.running);
+    return {
+      ...s, games, mode: this.lib.mode, settings: this.settings, missing: this.missing,
+      plan: plan(this.lib.mode, s.link, !!s.away, this.o.screen()),
+    };
+  }
+
+  set(patch) {
+    Object.assign(this.state, patch);
+    this.o.onChange(this.view());
+  }
+
+  fail(title, text, retry) {
+    this.retry = retry || null;
+    this.set({ busy: null, external: false, error: { title, text, canRetry: !!retry } });
+  }
+
+  // Network decisions run one at a time.
+  serial(fn) {
+    const next = this.queue.then(() => (this.closed ? undefined : fn()));
+    this.queue = next.catch((e) => this.fail('Something went wrong', e.message));
+    return this.queue;
+  }
+
+  // ---- where are we ----
+
+  networkKey() {
+    const r = sys.defaultRoute(this.o.proc);
+    return r ? `${r.iface} ${r.ip} ${sys.read(path.join(this.o.proc, 'net/arp')).split('\n').find((l) => l.startsWith(r.ip + ' '))?.split(/\s+/)[3] || ''}` : '';
+  }
+
+  async detect() {
+    const route = sys.defaultRoute(this.o.proc);
+    if (!route) return { online: false, away: null };
+    if (this.settings.location !== 'auto') return { online: true, away: this.settings.location === 'away' };
+    const mac = await sys.gatewayMac(this.o.proc, route);
+    const nas = () => sys.answers(this.settings.nasHome, this.o.nasPort, 2500);
+    // Two tries: Wi-Fi that has only just joined can drop the first one.
+    // Without routerMac only our own helper counts, so another network's device at that address does not.
+    const router = this.settings.routerMac.toLowerCase().replace(/-/g, ':');
+    const helper = () => sys.request(`http://${this.settings.nasHome}:${this.o.nasPort}/ping`, { timeout: 2500 })
+      .then((r) => String(r.body) === 'pong', () => false);
+    const home = router ? mac === router && ((await nas()) || (await nas())) : (await helper()) || (await helper());
+    return { online: true, away: !home };
+  }
+
+  start() { return this.connect(); }
+
+  connect() {
+    this.ts.cancel(); // a sign-in still waiting from last time would hold the queue
+    return this.serial(async () => {
+      this.loginSkipped = false;
+      this.set({ pc: 'checking', link: null, login: null, error: null });
+      if (this.missing) {
+        await this.ts.release();
+        return this.set({ pc: 'setup', away: null });
+      }
+      const where = await this.detect();
+      this.netKey = this.networkKey();
+      this.set(where);
+      if (!where.online) return this.set({ pc: 'unreachable' });
+      if (where.away) {
+        const r = await this.ts.up((url) => this.set({ login: { url } }));
+        if (this.closed) return;
+        if (!r.ok) {
+          if (this.loginSkipped) return this.set({ pc: 'unreachable', login: null });
+          this.set({ pc: 'unreachable', login: r.needsLogin ? { url: r.url || this.state.login?.url || null } : null });
+          if (!r.needsLogin) this.fail('Cannot connect from here', r.error, () => this.connect());
+          return;
+        }
+        this.set({ login: null });
+      } else {
+        await this.ts.release();
+      }
+      await this.refresh();
+      await this.measure();
+    });
+  }
+
+  // Called on a timer by the shell.
+  async tick() {
+    this.set({ battery: sys.battery(this.o.sys), wifi: sys.wifiBars(this.o.proc), update: this.stagedVersion() });
+    if (this.missing || this.state.busy || this.state.external || this.state.measuring || this.state.login || this.ticking) return;
+    this.ticking = true;
+    try {
+      const key = this.networkKey();
+      if (key !== this.netKey) {
+        this.netKey = key;
+        await this.connect();
+      } else if (this.state.online) {
+        await this.serial(() => this.refresh());
+      }
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  async pcOffState() {
+    const nas = this.state.away ? this.settings.nasAway : this.settings.nasHome;
+    return (await sys.answers(nas, this.o.nasPort)) ? 'asleep' : 'unreachable';
+  }
+
+  async info() {
+    return sys.serverInfo(this.settings.pcHost, this.o.pcPort, sys.identity(this.o.moonlightConf));
+  }
+
+  async refresh() {
+    const info = await this.info();
+    if (this.state.busy) return;
+    if (!info) {
+      this.appsStale = true;
+      return this.set({ pc: await this.pcOffState(), runningId: 0 });
+    }
+    const wasOn = this.state.pc === 'on';
+    this.set({ pc: 'on', runningId: info.currentGame });
+    if (!wasOn || this.appsStale || this.state.paired === null) await this.loadApps(info);
+  }
+
+  async moonlightRun(args, opts) {
+    const r = await sys.run(this.o.flatpak, ['run', sys.MOONLIGHT_ID, ...args], opts);
+    // Killing "flatpak run" can leave the sandbox running.
+    if (r.code === -2) await sys.run(this.o.flatpak, ['kill', sys.MOONLIGHT_ID], { timeout: 5000 });
+    return r;
+  }
+
+  async loadApps(info) {
+    const r = await this.moonlightRun(['list', '--csv', this.settings.pcHost], { timeout: 45000 });
+    const apps = sys.parseAppList(r.out);
+    if (!apps) {
+      if (/not been paired/i.test(r.err + r.out)) return this.set({ paired: false });
+      this.appsStale = true;
+      if (r.code === -1 || /not installed/i.test(r.err)) this.fail('Moonlight is missing', 'Install Moonlight from the Discover store, then try again.', () => this.connect());
+      return;
+    }
+    this.appsStale = false;
+    const tls = sys.identity(this.o.moonlightConf);
+    for (const app of apps) {
+      if (app.art && fs.existsSync(fileURLToPath(app.art))) continue;
+      const file = path.join(this.o.dir, 'art', `${app.id}.img`);
+      const have = fs.existsSync(file) || (tls && info?.httpsPort && (await sys.boxArt(this.settings.pcHost, info.httpsPort, tls, app.id, file)));
+      app.art = have ? pathToFileURL(file).href : null;
+    }
+    this.lib.apps = apps;
+    writeJson(this.file('library.json'), this.lib);
+    this.set({ paired: true, pairing: null });
+  }
+
+  async measure() {
+    if (this.state.external || !this.state.online) return;
+    this.set({ measuring: true });
+    const host = this.state.away ? this.settings.nasAway : this.settings.nasHome;
+    const link = await sys.measure(host, this.o.nasPort, { windowMs: this.o.speedWindow });
+    this.measuredAt = Date.now();
+    this.set({ link, measuring: false });
+  }
+
+  retest() { return this.serial(async () => { if (!this.state.busy && !this.missing) { this.appsStale = true; await this.refresh(); await this.measure(); } }); }
+
+  setMode(mode) {
+    if (!MODES.includes(mode)) return;
+    this.lib.mode = mode;
+    writeJson(this.file('library.json'), this.lib);
+    this.set({});
+  }
+
+  saveSettings(next) {
+    for (const k of Object.keys(DEFAULTS)) {
+      if (next[k] === undefined) continue;
+      if (!VALID[k].test(next[k])) return { ok: false, key: k };
+    }
+    const changedPc = next.pcHost && next.pcHost !== this.settings.pcHost;
+    for (const k of Object.keys(DEFAULTS)) if (next[k] !== undefined) this.settings[k] = next[k];
+    // Merged into the file, so values the page does not show (routerMac) are never dropped.
+    const changed = Object.fromEntries(Object.keys(DEFAULTS).filter((k) => next[k] !== undefined).map((k) => [k, next[k]]));
+    writeJson(this.file('settings.json'), { ...readJson(this.file('settings.json')), ...changed });
+    if (changedPc) {
+      this.lib.apps = [];
+      writeJson(this.file('library.json'), this.lib);
+      this.state.paired = null;
+    }
+    this.appsStale = true;
+    this.connect();
+    return { ok: true };
+  }
+
+  // ---- pairing ----
+
+  async pair() {
+    if (this.state.external || this.missing) return;
+    const pin = String(randomInt(0, 10000)).padStart(4, '0');
+    this.set({ pairing: { pin }, external: true, error: null });
+    const r = await this.moonlightRun(['pair', this.settings.pcHost, '--pin', pin], { timeout: 180000, onChild: (c) => { this.moonlight = c; } });
+    this.moonlight = null;
+    this.set({ external: false });
+    this.o.onFocus();
+    await this.serial(async () => this.loadApps(await this.info()));
+    if (this.state.paired !== true && !this.closed) {
+      this.set({ pairing: null });
+      this.fail('Pairing did not finish', r.code === -2 ? 'No PIN was entered on the PC in time.' : 'Check that the PC is on and that you typed the PIN in Sunshine.', () => this.pair());
+    }
+  }
+
+  // ---- play ----
+
+  async play(appId) {
+    if (this.missing || this.state.busy || this.state.external || this.state.login) return;
+    const app = this.view().games.find((g) => g.id === appId) || this.view().games[0];
+    this.cancelled = false;
+    this.set({ error: null, busy: { kind: 'preparing', name: app.name } });
+    await this.queue; // let a running network check finish
+    if (this.cancelled) return this.set({ busy: null });
+    if (!this.state.online) return this.fail('No network', 'Connect to Wi-Fi and try again.', () => this.play(appId));
+
+    if (this.state.away && (await this.ts.status()).state !== 'Running') {
+      return this.fail('Not connected to home', 'Tailscale is off. Try again to connect.', () => this.connect());
+    }
+    let info = await this.info();
+    if (!info) {
+      info = await this.wake(app, appId);
+      if (!info) return;
+    }
+    this.set({ pc: 'on', busy: { kind: 'preparing', name: app.name } });
+    if (this.state.paired !== true) await this.loadApps(info);
+    if (this.state.paired === false) return this.set({ busy: null });
+    if (this.state.paired !== true) return this.fail('Could not read your games', 'Moonlight did not answer. Check the PC and try again.', () => this.play(appId));
+    if (!this.state.link || Date.now() - this.measuredAt > 10 * 60000) await this.measure();
+    if (this.cancelled) return this.set({ busy: null });
+
+    // "Desktop" tile with id 0 is the placeholder shown before the list was ever loaded.
+    const real = appId ? app : this.view().games.find((g) => g.name === 'Desktop') || this.view().games[0];
+    const chosen = this.view().plan;
+    this.set({ busy: { kind: 'streaming', name: real.name }, external: true });
+    const started = Date.now();
+    const r = await this.moonlightRun(sys.streamArgs(this.settings.pcHost, real.name, chosen), { onChild: (c) => { this.moonlight = c; } });
+    this.moonlight = null;
+    if (this.closed) return;
+    this.o.onFocus();
+    const quick = Date.now() - started < this.o.shortStream;
+    this.set({ busy: null, external: false });
+    if (r.code !== 0 || quick) {
+      this.fail('The stream did not start', r.code === -1 ? 'Moonlight could not be started. Is it installed?'
+        : 'Moonlight closed right away. Check that the PC is awake and paired.', () => this.play(appId));
+    } else {
+      this.lib.lastPlayed[real.id] = Date.now();
+      writeJson(this.file('library.json'), this.lib);
+    }
+    await this.serial(() => this.refresh());
+  }
+
+  async wake(app, appId) {
+    const total = this.o.wakeTimeout;
+    const started = Date.now();
+    let sentAt = 0;
+    let sentOnce = false;
+    while (!this.cancelled && !this.closed) {
+      if (Date.now() - sentAt >= this.o.wakeResend || !sentAt) {
+        sentAt = Date.now();
+        try {
+          await this.sendWake();
+          sentOnce = true;
+        } catch {
+          if (!sentOnce) {
+            this.fail('Could not wake the PC', this.state.away ? 'The helper on the NAS did not answer.' : 'The wake signal could not be sent.', () => this.play(appId));
+            return null;
+          }
+        }
+      }
+      const elapsed = Date.now() - started;
+      this.set({ pc: 'waking', busy: { kind: 'waking', name: app.name, seconds: Math.floor(elapsed / 1000), total: Math.round(total / 1000) } });
+      const info = await this.info();
+      if (info) return info;
+      if (elapsed >= total) {
+        const off = await this.pcOffState();
+        this.set({ pc: off });
+        this.fail('The PC did not wake up', 'It did not answer in time. Check that it has power and that Wake on LAN is on.', () => this.play(appId));
+        return null;
+      }
+      await sys.sleep(this.o.pollMs);
+    }
+    this.set({ busy: null, pc: await this.pcOffState() });
+    return null;
+  }
+
+  async sendWake() {
+    if (!this.state.away) {
+      const host = this.settings.pcHost;
+      const subnet = /^(\d+\.){3}\d+$/.test(host) ? [[host.replace(/\d+$/, '255'), 9]] : [];
+      return sys.wakeLocal(this.settings.pcMac, this.o.wakeTargets || [['255.255.255.255', 9], ...subnet]);
+    }
+    const r = await sys.request(`http://${this.settings.nasAway}:${this.o.nasPort}/wake`, { method: 'POST', timeout: 5000 });
+    if (r.status !== 200 && r.status !== 429) throw new Error('helper refused');
+  }
+
+  async stopGame() {
+    if (this.state.busy || this.state.external || !this.state.runningId) return;
+    this.set({ busy: { kind: 'stopping' }, external: true });
+    const r = await this.moonlightRun(['quit', this.settings.pcHost], { timeout: 45000 });
+    this.set({ busy: null, external: false });
+    this.o.onFocus();
+    if (r.code !== 0) this.fail('Could not stop the game', 'Try again, or close it on the PC.', () => this.stopGame());
+    await this.serial(() => this.refresh());
+  }
+
+  cancel() {
+    this.cancelled = true;
+    if (this.state.login) {
+      this.loginSkipped = true;
+      this.ts.cancel();
+      this.set({ login: null });
+    }
+  }
+
+  dismiss() { this.set({ error: null }); }
+
+  tryAgain() {
+    const retry = this.retry;
+    this.set({ error: null });
+    return retry?.();
+  }
+
+  async shutdown() {
+    if (this.closed) return;
+    this.closed = true;
+    this.cancelled = true;
+    this.ts.stopped = true;
+    this.ts.cancel();
+    if (this.moonlight) {
+      await sys.run(this.o.flatpak, ['kill', sys.MOONLIGHT_ID], { timeout: 5000 });
+      this.moonlight?.kill();
+    }
+    await this.ts.release();
+  }
+}
+
+module.exports = { Portal, DEFAULTS };

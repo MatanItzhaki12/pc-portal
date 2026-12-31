@@ -1,0 +1,7 @@
+build/
+dist/
+dev
+shots/
+__pycache__/
+.env
+settings.json

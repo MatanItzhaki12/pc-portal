@@ -1,0 +1,217 @@
+'use strict';
+// End to end: the real Electron app against the fake world, driven by a fake gamepad.
+// Run: xvfb-run -a electron test/e2e.js   (screenshots land in ../shots)
+const { app, BrowserWindow } = require('electron');
+const assert = require('assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { world } = require('./world');
+
+const shots = path.join(__dirname, '../shots');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, start: 9, up: 12, down: 13, left: 14, right: 15 };
+
+(async () => {
+  fs.mkdirSync(shots, { recursive: true });
+  const w = await world({ home: true });
+  // Plain generated gradients stand in for cover art.
+  const art = path.join(__dirname, 'art');
+  const names = ['Desktop', 'Steam Big Picture', 'Hollow Lantern', 'Night Courier', 'Tidewater', 'A Very Long Game Title: The Definitive Anniversary Edition'];
+  w.set({ apps: names.map((n, i) => (fs.existsSync(path.join(art, `${i}.png`)) ? [n, i + 1, path.join(art, `${i}.png`)] : [n, i + 1])), streamSeconds: 1.5 });
+  const overrides = path.join(w.dir, 'test.json');
+  fs.writeFileSync(overrides, JSON.stringify({
+    portal: { ...w.options, nextPackage: path.join(w.dir, 'next.json'), wakeTimeout: 6000, pollMs: 500, tsLoginTimeout: 60000 }, tickMs: 400,
+    webPreferences: {},
+  }));
+  process.env.PCP_TEST = overrides;
+  app.setPath('userData', path.join(w.dir, 'userData'));
+  require('../app/main.js');
+
+  await app.whenReady();
+  while (!BrowserWindow.getAllWindows().length) await sleep(50);
+  const win = BrowserWindow.getAllWindows()[0];
+  const errors = [];
+  win.webContents.on('console-message', (e) => { if (e.level === 'error') errors.push(e.message); });
+  if (win.webContents.isLoading()) await new Promise((r) => win.webContents.once('did-finish-load', r));
+  const js = (code) => win.webContents.executeJavaScript(code);
+  const until = async (code, ms = 15000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await js(code)) return;
+    await shot('failure');
+    throw new Error('never true: ' + code + '\n' + (await js('document.body.innerText')));
+  };
+  // A fake controller, read by the app's real polling loop.
+  await js(`window.__pad = { buttons: Array.from({length: 17}, () => ({pressed: false})), axes: [0, 0, 0, 0] };
+    navigator.getGamepads = () => [window.__pad]; true`);
+  const press = async (name) => {
+    await js(`__pad.buttons[${BUTTON[name]}].pressed = true`);
+    await sleep(90);
+    await js(`__pad.buttons[${BUTTON[name]}].pressed = false`);
+    await sleep(150);
+  };
+  const focused = () => js(`document.querySelector('.focus')?.textContent.trim()`);
+  const text = (s) => `document.body.innerText.includes(${JSON.stringify(s)})`;
+
+  // Fails on anything cut off or too small to read.
+  const check = async (name) => {
+    const bad = await js(`(() => {
+      const out = [];
+      const scope = document.querySelector('#overlay').hidden ? document.body : document.querySelector('#dialog');
+      for (const e of scope.querySelectorAll('h1,h2,p,button,span,strong,.pill,.stat,#dialog')) {
+        const r = e.getBoundingClientRect();
+        if (!r.width || e.closest('#shelf')) continue;
+        const what = (e.id || e.className || e.tagName) + ' "' + e.textContent.trim().slice(0, 30) + '"';
+        const box = scope !== document.body && scope.getBoundingClientRect();
+        if (box && (r.x < box.x - 1 || r.right > box.right + 1)) out.push('outside the dialog: ' + what);
+        if (r.right > 1281 || r.bottom > 801 || r.x < -1 || r.y < -1) out.push('off screen: ' + what);
+        if (e.id !== 'title' && (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline')) out.push('clipped: ' + what);
+        if (parseFloat(getComputedStyle(e).fontSize) < 16) out.push('small: ' + what);
+      }
+      const d = document.querySelector('#dialog');
+      if (scope === d && d.scrollHeight > d.clientHeight + 1) out.push('dialog overflows');
+      const m = document.querySelector('main');
+      if (m.scrollHeight > m.clientHeight + 1) out.push('main overflows');
+      if (!document.querySelector('.focus') && scope.querySelector('[data-focus]')) out.push('nothing focused');
+      return out;
+    })()`);
+    assert.deepEqual(bad, [], name);
+  };
+  async function shot(name) {
+    await sleep(350);
+    const image = await win.webContents.capturePage();
+    fs.writeFileSync(path.join(shots, `${name}.png`), image.toPNG());
+  }
+  const snap = async (name) => { await shot(name); await check(name); console.log('ok', name); };
+
+  // Home
+  await until(text('Ready to play'));
+  await until(text('Delay'));
+  assert.equal(await focused(), 'Play');
+  await snap('home');
+  assert.equal(await js('innerWidth + "x" + innerHeight'), '1280x800');
+
+  // Mode switch with shoulders, then by moving to it
+  await press('rb');
+  await until(`document.querySelector('[data-mode=performance]').classList.contains('on')`);
+  await press('lb');
+  await until(`document.querySelector('[data-mode=balanced]').classList.contains('on')`);
+  await press('down');
+  assert.equal(await focused(), 'Balanced');
+  await press('left');
+  await press('a');
+  await until(`document.querySelector('[data-mode=quality]').classList.contains('on')`);
+  await press('down'); // game row
+  for (let i = 0; i < 5; i++) await press('right');
+  await until(text('A Very Long Game Title'));
+  await snap('home-long-title');
+  for (let i = 0; i < 5; i++) await press('left');
+  await press('up');
+  await press('up');
+  assert.equal(await focused(), 'Play');
+
+  // Play: Moonlight opens, the pad is ignored, we come back
+  await press('a');
+  await until(text('Moonlight is open'));
+  await press('b');
+  await press('start');
+  assert.equal(await js(text('Settings')), false);
+  await snap('streaming');
+  await until(`document.querySelector('#overlay').hidden`);
+  assert.equal(w.calls('flatpak').filter((c) => c[2] === 'stream').length, 1);
+
+  // Running session
+  w.set({ currentGame: 3 });
+  await until(text('Resume'));
+  await snap('resume');
+  w.set({ currentGame: 0 });
+
+  // Settings and keypad
+  await press('start');
+  await until(text('NAS address away'));
+  await until(text('Version 1.0.0'));
+  await snap('settings');
+  await press('a');
+  await until(`!!document.querySelector('.keypad')`);
+  await snap('keypad');
+  await press('x');
+  await press('right');
+  await press('a');
+  await press('b');
+  await press('b');
+  await until(`document.querySelector('#overlay').hidden`);
+
+  // Nothing set up yet, with an update waiting: the longest the settings dialog gets.
+  fs.writeFileSync(path.join(w.dir, 'next.json'), '{"version":"1.0.999"}');
+  await press('start');
+  await until(text('Version 1.0.0. Update 1.0.999 is ready'));
+  await js(`state.missing = true; render(); true`);
+  await until(text('Fill in the PC and NAS addresses'));
+  await snap('setup');
+  await press('b');
+
+  // Exit dialog
+  await press('b');
+  await until(text('Close PC Portal?'));
+  await snap('exit');
+  await press('b');
+
+  // Errors
+  w.set({ streamFails: true });
+  await press('a');
+  await until(text('The stream did not start'));
+  await snap('error');
+  w.set({ streamFails: false });
+  await press('right');
+  await press('a');
+  await until(`document.querySelector('#overlay').hidden`);
+
+  // Away, Tailscale sign in
+  w.set({ ts: 'NeedsLogin' });
+  w.network({ home: false, wifi: 30 });
+  await until(text('Sign in to Tailscale'));
+  await until(text('login.tailscale.com'));
+  await snap('login');
+  w.set({ ts: 'Stopped' });
+  await until(`document.querySelector('#overlay').hidden && ${text('Away')} && ${text('Ready to play')}`);
+  await until(text('Fitted to your connection'));
+  await snap('away');
+
+  // Waking
+  w.wakeTurnsPcOn = false;
+  w.pcOn = false;
+  await until(text('PC asleep'));
+  await snap('asleep');
+  await press('a');
+  await until(text('Waking your PC'));
+  await sleep(1200);
+  await snap('waking');
+  await until(text('The PC did not wake up'));
+  await snap('error-wake');
+  await press('right');
+  await press('a');
+
+  // Pairing on a fresh PC
+  w.pcOn = true;
+  w.set({ paired: false, pairSeconds: 2.5 });
+  await until(text('PC on'));
+  await press('y');
+  await until(text('This only happens once'));
+  await snap('unpaired');
+  await press('a');
+  await until(`!!document.querySelector('.pin')`);
+  await snap('pairing');
+  await until(`document.querySelector('#overlay').hidden`);
+
+  assert.deepEqual(errors, []);
+  console.log('E2E PASSED');
+  // Quit like Steam does, and check Tailscale is put back.
+  assert.equal(w.state().ts, 'Running');
+  app.on('quit', () => {
+    const s = w.state();
+    console.log(s.ts === 'Stopped' && s.routes === false ? 'ok SIGTERM cleanup' : 'FAIL cleanup ' + JSON.stringify(s));
+    w.close();
+  });
+  process.kill(process.pid, 'SIGTERM');
+})().catch((e) => {
+  console.error('E2E FAILED', e);
+  process.exit(1);
+});
