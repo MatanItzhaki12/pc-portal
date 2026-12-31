@@ -208,16 +208,20 @@ class Portal {
   }
 
   async loadApps(info) {
-    const r = await this.moonlightRun(['list', '--csv', this.settings.pcHost], { timeout: 45000 });
-    const apps = sys.parseAppList(r.out);
+    const tls = sys.identity(this.o.moonlightConf);
+    // Asking Sunshine takes milliseconds. Moonlight's own list can hang, so it is only the fallback.
+    let apps = tls && info?.httpsPort ? await sys.appList(this.settings.pcHost, info.httpsPort, tls) : null;
     if (!apps) {
-      if (/not been paired/i.test(r.err + r.out)) return this.set({ paired: false });
-      this.appsStale = true;
-      if (r.code === -1 || /not installed/i.test(r.err)) this.fail('Moonlight is missing', 'Install Moonlight from the Discover store, then try again.', () => this.connect());
-      return;
+      const r = await this.moonlightRun(['list', '--csv', this.settings.pcHost], { timeout: 45000 });
+      apps = sys.parseAppList(r.out);
+      if (!apps) {
+        if (/not been paired/i.test(r.err + r.out)) return this.set({ paired: false });
+        this.appsStale = true;
+        if (r.code === -1 || /not installed/i.test(r.err)) this.fail('Moonlight is missing', 'Install Moonlight from the Discover store, then try again.', () => this.connect());
+        return;
+      }
     }
     this.appsStale = false;
-    const tls = sys.identity(this.o.moonlightConf);
     for (const app of apps) {
       if (app.art && fs.existsSync(fileURLToPath(app.art))) continue;
       const file = path.join(this.o.dir, 'art', `${app.id}.img`);

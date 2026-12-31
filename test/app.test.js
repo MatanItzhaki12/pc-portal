@@ -59,6 +59,9 @@ test('plan: unsteady links get more headroom, measurement failure is safe, docke
 // ---- helpers ----
 
 test('parsing: app list, stream arguments, magic packet, Moonlight identity', async () => {
+  assert.deepEqual(sys.parseAppXml('<root status_code="200"><App><AppTitle>Tom &amp; &#39;J&#39;</AppTitle><ID>7</ID></App><App><AppTitle>B</AppTitle><ID>8</ID></App></root>'),
+    [{ id: 7, name: "Tom & 'J'", art: null }, { id: 8, name: 'B', art: null }]);
+  assert.equal(sys.parseAppXml('<root status_code="401" status_message="not authorized"/>'), null);
   const csv = 'Name, ID, HDR Support, App Collection Game, Hidden, Direct Launch, Boxart URL\n"A, ""B""",7,false,false,false,false,"file:///x/7.png"\n"Hidden",8,false,false,true,false,"qrc:/a"\n';
   assert.deepEqual(sys.parseAppList(csv), [{ id: 7, name: 'A, "B"', art: 'file:///x/7.png' }]);
   assert.equal(sys.parseAppList('garbage'), null);

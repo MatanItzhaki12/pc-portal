@@ -207,6 +207,28 @@ async function serverInfo(host, port, tls) {
   }
 }
 
+const XML = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const unescapeXml = (s) => s.replace(/&(?:#(\d+)|#x([0-9a-f]+)|(amp|lt|gt|quot|apos));/gi, (_, d, h, n) =>
+  (n ? XML[n.toLowerCase()] : String.fromCodePoint(d ? Number(d) : parseInt(h, 16))));
+
+// The games as Sunshine lists them; null when it will not say (not paired, or another host program).
+function parseAppXml(xml) {
+  if (!/<root status_code="200"/.test(xml)) return null;
+  const apps = (xml.match(/<App>[\s\S]*?<\/App>/g) || [])
+    .map((a) => ({ id: Number(tag(a, 'ID')), name: unescapeXml(tag(a, 'AppTitle') || ''), art: null }))
+    .filter((a) => a.id && a.name);
+  return apps.length ? apps : null;
+}
+
+async function appList(host, httpsPort, tls) {
+  try {
+    const r = await request(`https://${host}:${httpsPort}/applist?uniqueid=0123456789ABCDEF`, { timeout: 5000, tls });
+    return parseAppXml(String(r.body));
+  } catch {
+    return null;
+  }
+}
+
 async function boxArt(host, httpsPort, tls, appId, file) {
   try {
     const url = `https://${host}:${httpsPort}/appasset?uniqueid=0123456789ABCDEF&appid=${appId}&AssetType=2&AssetIdx=0`;
@@ -275,5 +297,5 @@ function wifiBars(proc) {
 
 module.exports = {
   MOONLIGHT_ID, NAS_PORT, sleep, run, request, defaultRoute, gatewayMac, answers, measure, magicPacket, wakeLocal,
-  identity, serverInfo, boxArt, parseAppList, streamArgs, battery, wifiBars, read,
+  identity, serverInfo, appList, parseAppXml, boxArt, parseAppList, streamArgs, battery, wifiBars, read,
 };
