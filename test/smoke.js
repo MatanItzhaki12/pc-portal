@@ -24,6 +24,7 @@ const { world } = require('./world');
         env: {
           ...process.env, PCP_TEST: overrides, XDG_CONFIG_HOME: xdg, PCP_TAILSCALE: w.options.tailscale,
           LD_LIBRARY_PATH: '', PCP_APP: path.join(w.dir, 'app.sh'),
+          PCP_UPDATE_REMOTE: `file://${w.dir}/none.git`, // else the updater swaps in the real release mid-test
         },
         stdio: 'ignore',
       });
