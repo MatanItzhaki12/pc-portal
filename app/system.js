@@ -298,8 +298,10 @@ function wifiBars(proc) {
   return Number.isFinite(quality) ? Math.max(0, Math.min(4, Math.ceil((quality / 70) * 4))) : null;
 }
 
-// '2.4', '5' or '6' (GHz), or null when unknown.
-async function wifiBand() {
+// '2.4', '5' or '6' (GHz), 'cable', or null when unknown.
+async function wifiBand(proc) {
+  const route = defaultRoute(proc);
+  if (route && !/^wl/.test(route.iface)) return 'cable';
   const r = await run('iw', ['dev', 'wlan0', 'link'], { timeout: 3000 });
   const mhz = Number((r.out.match(/freq: (\d+)/) || [])[1]);
   return !mhz ? null : mhz < 3000 ? '2.4' : mhz < 5930 ? '5' : '6';

@@ -84,6 +84,7 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   };
   async function shot(name) {
     await sleep(350);
+    for (let i = 0; i < 40 && (await js(`document.getAnimations().some((a) => a instanceof CSSTransition)`)); i++) await sleep(50); // the portal still moves
     const image = await win.webContents.capturePage();
     fs.writeFileSync(path.join(shots, `${name}.png`), image.toPNG());
   }

@@ -195,10 +195,10 @@ function drawPc() {
     el('div', { className: 'big', textContent: state.measuring ? '··' : delay ?? '--' }),
     el('div', { className: 'unit', textContent: state.measuring ? 'Testing the connection' : 'ms delay to home' }),
     el('div', { className: 'ticks' }, ...Array.from({ length: 12 }, (_, i) => el('b', { className: i < lit ? 'on' : '' }))),
-    el('p', { textContent: link ? `${Math.round(link.mbps)} Mbps measured. ${state.band === '2.4' ? 'You are on 2.4 GHz Wi-Fi. 5 GHz would be steadier.' : plan.note}` : plan.note }),
+    el('p', { textContent: link ? `${Math.round(link.mbps)} Mbps measured. ${link.mbps < 25 && state.band !== 'cable' ? 'Move closer to the router for a sharper picture.' : plan.note}` : plan.note }),
     el('div', { className: 'tiles' },
       tile(`${plan.width}`, `x ${plan.height}`), tile(`${plan.fps}`, 'fps'), tile(`${plan.bitrate / 1000}`, 'Mbps used'),
-      tile(state.band || '--', 'GHz Wi-Fi', state.band === '2.4'), tile(link ? `${Math.round(link.jitterMs)}` : '--', 'ms jitter', link?.jitterMs > 15), tile(state.away ? 'Away' : 'Home', state.away ? 'Tailscale' : 'own Wi-Fi')));
+      state.band === 'cable' ? tile('Cable', 'network') : tile(state.band || '--', 'GHz Wi-Fi', link?.mbps < 25), tile(link ? `${Math.round(link.jitterMs)}` : '--', 'ms jitter', link?.jitterMs > 15), tile(state.away ? 'Away' : 'Home', state.away ? 'Tailscale' : 'network')));
 
   const items = [
     ['test', 'Test the connection again', '', () => send('retest')],

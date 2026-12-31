@@ -305,7 +305,7 @@ class Portal {
     const host = this.state.away ? this.settings.nasAway : this.settings.nasHome;
     const link = await sys.measure(host, this.o.nasPort, { windowMs: this.o.speedWindow });
     this.measuredAt = Date.now();
-    this.set({ link, measuring: false, band: await sys.wifiBand() });
+    this.set({ link, measuring: false, band: await sys.wifiBand(this.o.proc) });
   }
 
   retest() { return this.serial(async () => { if (!this.state.busy && !this.missing) { this.appsStale = true; await this.refresh(); await this.measure(); } }); }
