@@ -4,11 +4,11 @@
 const MODES = ['quality', 'balanced', 'performance'];
 const CAP = { quality: 40000, balanced: 25000, performance: 15000 }; // kbps
 const MARGIN = { quality: 0.7, balanced: 0.55, performance: 0.45 }; // share of measured speed we use
-const SAFE = { home: { quality: 20000, balanced: 15000, performance: 10000 }, away: { quality: 10000, balanced: 7000, performance: 5000 } };
-const BITS_PER_PIXEL = 0.12;
+const SAFE = { home: { quality: 25000, balanced: 18000, performance: 12000 }, away: { quality: 10000, balanced: 7000, performance: 5000 } };
+const SMOOTH = { quality: 7000, balanced: 4500, performance: 0 }; // below this many kbps, 30 fps looks better than 60
 
-const even = (n) => Math.round(n / 2) * 2;
-
+// The size is always the screen's own: a smaller picture stretched over the screen looks pixelated,
+// which is worse than fewer bits or fewer frames.
 function plan(mode, link, away = false, screen = { width: 1280, height: 800 }) {
   if (!MODES.includes(mode)) mode = 'balanced';
   const measured = !!link && Number.isFinite(link.mbps) && link.mbps > 0;
@@ -22,16 +22,8 @@ function plan(mode, link, away = false, screen = { width: 1280, height: 800 }) {
     bitrate = SAFE[away ? 'away' : 'home'][mode];
   }
 
-  const size = (s) => ({ width: even(screen.width * s), height: even(screen.height * s) });
-  const fits = (s, fps) => bitrate >= (size(s).width * size(s).height * fps * BITS_PER_PIXEL) / 1000;
-  // Quality keeps the picture sharp and gives up frame rate; performance does the opposite.
-  const ladder = {
-    quality: [[1, 60], [1, 30], [0.75, 30], [0.667, 30]],
-    balanced: [[1, 60], [0.75, 60], [0.75, 30], [0.667, 30]],
-    performance: [[1, 60], [0.75, 60], [0.667, 60], [0.5, 60]],
-  }[mode];
-  const [scale, fps] = ladder.find(([s, f]) => fits(s, f)) || ladder[ladder.length - 1];
-  const { width, height } = size(scale);
+  const { width, height } = screen;
+  const fps = bitrate < SMOOTH[mode] ? 30 : 60;
   const codec = measured && bitrate < 30000 ? 'HEVC' : 'auto';
 
   let note;
@@ -40,7 +32,7 @@ function plan(mode, link, away = false, screen = { width: 1280, height: 800 }) {
   else if (shaky) note = 'The link is unsteady, so there is extra headroom.';
   else note = away ? 'Fitted to your connection to home.' : 'Fitted to your home network.';
 
-  const words = `${width} x ${height}, ${fps} fps, ${bitrate / 1000} Mbps${codec === 'auto' ? '' : ', ' + codec}`;
+  const words = `${width} x ${height}, ${fps} fps, ${bitrate / 1000} Mbps`;
   return { mode, width, height, fps, bitrate, codec, words, note };
 }
 

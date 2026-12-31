@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PC Portal helper for the NAS. GET /ping, GET /speed?mb=N, POST /wake. Nothing else.
+"""PC Portal helper for the NAS. GET /ping, GET /speed?mb=N, GET /library/<file>, POST /wake.
 
 PC_PORTAL_BIND: comma separated addresses to listen on (LAN and Tailscale).
 PC_PORTAL_PC_MAC: the PC to wake. PC_PORTAL_BROADCAST: the LAN's broadcast address.
@@ -18,6 +18,8 @@ PORT = 47900
 PACKET = b""  # set by configure()
 BROADCASTS = [("255.255.255.255", 9)]
 MAX_MB = 16
+LIBRARY = os.environ.get("PC_PORTAL_LIBRARY", "/library")
+LIBRARY_FILE = re.compile(r"/library/(library\.json|[0-9a-f]{16}\.jpg|\d{1,10}\.png)")
 CHUNK = 64 * 1024
 
 speed_lock = threading.Lock()
@@ -68,6 +70,13 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/ping":
             return self.reply(200, b"pong")
+        wanted = LIBRARY_FILE.fullmatch(url.path)
+        if wanted:
+            try:
+                with open(os.path.join(LIBRARY, wanted[1]), "rb") as f:
+                    return self.reply(200, f.read())
+            except OSError:
+                return self.reply(404)
         if url.path != "/speed":
             return self.reply(404)
         try:

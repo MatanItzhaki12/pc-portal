@@ -9,7 +9,7 @@ const { world } = require('./world');
 
 const shots = path.join(__dirname, '../shots');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, start: 9, up: 12, down: 13, left: 14, right: 15 };
+const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, up: 12, down: 13, left: 14, right: 15 };
 
 (async () => {
   fs.mkdirSync(shots, { recursive: true });
@@ -17,6 +17,13 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, start: 9, up: 12, down: 1
   // Plain generated gradients stand in for cover art.
   const art = path.join(__dirname, 'art');
   const names = ['Desktop', 'Steam Big Picture', 'Hollow Lantern', 'Night Courier', 'Tidewater', 'A Very Long Game Title: The Definitive Anniversary Edition'];
+  w.libraryDir = path.join(w.dir, 'library');
+  fs.mkdirSync(w.libraryDir);
+  fs.writeFileSync(path.join(w.libraryDir, 'library.json'), JSON.stringify({ games: {
+    'Hollow Lantern': { title: 'Hollow Lantern', pad: 'full', hero: '0123456789abcdef.jpg' },
+    'Night Courier': { title: 'Night Courier', variant: 'First Launcher' }, Tidewater: { title: 'Night Courier', variant: 'Second Launcher' },
+  } }));
+  fs.copyFileSync(path.join(art, '2.png'), path.join(w.libraryDir, '0123456789abcdef.jpg'));
   w.set({ apps: names.map((n, i) => (fs.existsSync(path.join(art, `${i}.png`)) ? [n, i + 1, path.join(art, `${i}.png`)] : [n, i + 1])), streamSeconds: 1.5 });
   const overrides = path.join(w.dir, 'test.json');
   fs.writeFileSync(overrides, JSON.stringify({
@@ -56,9 +63,9 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, start: 9, up: 12, down: 1
     const bad = await js(`(() => {
       const out = [];
       const scope = document.querySelector('#overlay').hidden ? document.body : document.querySelector('#dialog');
-      for (const e of scope.querySelectorAll('h1,h2,p,button,span,strong,.pill,.stat,#dialog')) {
+      for (const e of scope.querySelectorAll('h1,h2,p,button,span,strong,.stat,#sign,#version,#dialog')) {
         const r = e.getBoundingClientRect();
-        if (!r.width || e.closest('#shelf')) continue;
+        if (!r.width || e.closest('#shelf, #grid')) continue;
         const what = (e.id || e.className || e.tagName) + ' "' + e.textContent.trim().slice(0, 30) + '"';
         const box = scope !== document.body && scope.getBoundingClientRect();
         if (box && (r.x < box.x - 1 || r.right > box.right + 1)) out.push('outside the dialog: ' + what);
@@ -84,15 +91,16 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, start: 9, up: 12, down: 1
 
   // Home
   await until(text('Ready to play'));
-  await until(text('Delay'));
+  await until(text('ms delay'));
+  await until(`state.games.some((g) => g.hero)`); // the background came from the NAS helper
   assert.equal(await focused(), 'Play');
   await snap('home');
   assert.equal(await js('innerWidth + "x" + innerHeight'), '1280x800');
 
-  // Mode switch with shoulders, then by moving to it
-  await press('rb');
+  // Mode switch with triggers, then by moving to it
+  await press('rt');
   await until(`document.querySelector('[data-mode=performance]').classList.contains('on')`);
-  await press('lb');
+  await press('lt');
   await until(`document.querySelector('[data-mode=balanced]').classList.contains('on')`);
   await press('down');
   assert.equal(await focused(), 'Balanced');
@@ -100,12 +108,48 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, start: 9, up: 12, down: 1
   await press('a');
   await until(`document.querySelector('[data-mode=quality]').classList.contains('on')`);
   await press('down'); // game row
-  for (let i = 0; i < 5; i++) await press('right');
+  assert.equal(await js('state.games.length'), 5); // two launchers of one game are one tile
+  for (let i = 0; i < 8 && !(await js(`selected.startsWith('A Very Long')`)); i++) await press('right');
   await until(text('A Very Long Game Title'));
   await snap('home-long-title');
-  for (let i = 0; i < 5; i++) await press('left');
-  await press('up');
-  await press('up');
+  for (let i = 0; i < 8 && (await js(`selected !== 'Night Courier'`)); i++) await press(i < 5 ? 'left' : 'right');
+  if (await js(`selected !== 'Night Courier'`)) for (let i = 0; i < 5 && (await js(`selected !== 'Night Courier'`)); i++) await press('right');
+
+  // A game with two launchers asks once, then remembers
+  await press('a');
+  await until(text('Which launcher?'));
+  await snap('launcher');
+  await press('down');
+  await press('a');
+  await until(text('Moonlight is open'));
+  await until(`document.querySelector('#overlay').hidden`);
+  assert.equal(w.calls('flatpak').filter((c) => c[2] === 'stream')[0].at(-1), 'Tidewater');
+  await until(`state.games[0].title === 'Night Courier' && state.games[0].launcherChosen`);
+
+  // Library: filter, favourite, search
+  await press('rb');
+  await until(`!document.querySelector('#page-library').hidden`);
+  await press('down');
+  await snap('library');
+  await press('y');
+  await until(`state.games.some((g) => g.favourite)`);
+  await press('x');
+  await until(text('Search your games'));
+  await snap('search');
+  await js(`query = 'zzz'; render(); true`);
+  await press('b');
+  await until(text('No game matches'));
+  await press('b');
+  await until(`query === ''`);
+
+  // Connection page
+  await press('rb');
+  await until(text('ms delay to home'));
+  await until(text('Version 1.0.0'));
+  await snap('connection');
+  await press('b');
+  await until(`tab === 'play'`);
+  for (let i = 0; i < 4 && (await focused()) !== 'Play'; i++) await press('up');
   assert.equal(await focused(), 'Play');
 
   // Play: Moonlight opens, the pad is ignored, we come back
@@ -113,39 +157,43 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, start: 9, up: 12, down: 1
   await until(text('Moonlight is open'));
   await press('b');
   await press('start');
-  assert.equal(await js(text('Settings')), false);
+  assert.equal(await js('tab'), 'play');
   await snap('streaming');
   await until(`document.querySelector('#overlay').hidden`);
-  assert.equal(w.calls('flatpak').filter((c) => c[2] === 'stream').length, 1);
+  assert.equal(w.calls('flatpak').filter((c) => c[2] === 'stream').length, 2);
 
   // Running session
   w.set({ currentGame: 3 });
   await until(text('Resume'));
   await snap('resume');
+  await press('x');
+  await until(text('not saved in the game'));
+  await snap('stop');
+  await press('b');
+  // Another game while one runs: ask first
+  await press('down');
+  await press('down');
+  await press('right');
+  await press('a');
+  await until(text('It is still running on your PC'));
+  await snap('switch');
+  await press('b');
+  await js(`focus(document.querySelector('#play')); true`);
   w.set({ currentGame: 0 });
 
-  // Settings and keypad
+  // An address on the keypad
   await press('start');
   await until(text('NAS address away'));
-  await until(text('Version 1.0.0'));
-  await snap('settings');
+  for (let i = 0; i < 4; i++) await press('down');
   await press('a');
   await until(`!!document.querySelector('.keypad')`);
   await snap('keypad');
   await press('x');
-  await press('right');
-  await press('a');
-  await press('b');
   await press('b');
   await until(`document.querySelector('#overlay').hidden`);
-
-  // Nothing set up yet, with an update waiting: the longest the settings dialog gets.
   fs.writeFileSync(path.join(w.dir, 'next.json'), '{"version":"1.0.999"}');
-  await press('start');
-  await until(text('Version 1.0.0. Update 1.0.999 is ready'));
-  await js(`state.missing = true; render(); true`);
-  await until(text('Fill in the PC and NAS addresses'));
-  await snap('setup');
+  await until(text('Update 1.0.999 is ready'));
+  await snap('connection-update');
   await press('b');
 
   // Exit dialog
@@ -172,7 +220,7 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, start: 9, up: 12, down: 1
   await snap('login');
   w.set({ ts: 'Stopped' });
   await until(`document.querySelector('#overlay').hidden && ${text('Away')} && ${text('Ready to play')}`);
-  await until(text('Fitted to your connection'));
+  await until(`state.plan.note.startsWith('Fitted to your connection') && !state.measuring`);
   await snap('away');
 
   // Waking

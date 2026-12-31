@@ -2,51 +2,66 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' file: data:">
 <title>PC Portal</title>
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body data-tab="play">
 <div id="backdrop"></div>
-<div id="shade"></div>
+<div id="room"></div>
 
 <header>
-  <div class="brand"><span class="mark"></span>PC Portal</div>
-  <div id="pc" class="pill"></div>
-  <div id="where" class="pill"></div>
+  <span class="key">L1</span>
+  <div id="tabs">
+    <button data-tab-to="play">Play</button>
+    <button data-tab-to="library">Library</button>
+    <button data-tab-to="pc">Connection</button>
+  </div>
+  <span class="key">R1</span>
   <div class="grow"></div>
+  <div id="pc" class="stat"></div>
+  <div id="where" class="stat"></div>
   <div id="wifi" class="stat"></div>
   <div id="battery" class="stat"></div>
   <div id="clock" class="stat"></div>
 </header>
 
 <main>
-  <section id="hero">
-    <div id="cover" class="art"></div>
+  <section id="page-play">
+    <div id="portal" class="portal"><div class="glow"></div><div class="view"><div class="scene"></div><div class="scene"></div></div><div class="rim"></div></div>
     <div id="info">
-      <h1 id="title"></h1>
+      <div id="name"><img id="logo" alt="" hidden><h1 id="title"></h1></div>
       <p id="status"></p>
       <div class="actions">
         <button id="play" data-focus></button>
-        <button id="stop" data-focus hidden>Stop game</button>
+        <button id="launcher" data-focus hidden></button>
+        <button id="stop" data-focus hidden>Close game</button>
       </div>
-      <div id="modes" class="panel">
-        <div class="segments">
-          <button data-focus data-mode="quality">Quality</button>
-          <button data-focus data-mode="balanced">Balanced</button>
-          <button data-focus data-mode="performance">Performance</button>
-        </div>
-        <p id="words"></p>
-        <p id="note" class="dim"></p>
+      <div id="modes">
+        <button data-focus data-mode="quality">Quality</button>
+        <button data-focus data-mode="balanced">Balanced</button>
+        <button data-focus data-mode="performance">Performance</button>
       </div>
+      <p id="words"></p>
     </div>
+    <nav id="shelf"></nav>
   </section>
-  <nav id="shelf"></nav>
+
+  <section id="page-library" hidden>
+    <div id="filters"></div>
+    <div id="grid"></div>
+  </section>
+
+  <section id="page-pc" hidden>
+    <div id="sign"></div>
+    <div id="rows"></div>
+  </section>
 </main>
 
 <div id="overlay" hidden><div id="dialog"></div></div>
 
 <footer id="hints"></footer>
+<script src="sound.js"></script>
 <script src="ui.js"></script>
 </body>
 </html>

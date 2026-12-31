@@ -43,7 +43,7 @@ class Portal {
       nextPackage: path.join(`${INSTALL}.next`, 'resources/app/package.json'), // staged by updater.py
       pcPort: 47989, nasPort: sys.NAS_PORT,
       wakeTargets: null,
-      wakeTimeout: 180000, wakeResend: 15000, pollMs: 2000, shortStream: 10000, speedWindow: 4000,
+      wakeTimeout: 180000, wakeResend: 15000, pollMs: 2000, shortStream: 10000, speedWindow: 2500,
       tsUpTimeout: 30000, tsLoginTimeout: 180000,
       screen: () => ({ width: 1280, height: 800 }),
       onChange: () => {}, onFocus: () => {},
@@ -52,16 +52,17 @@ class Portal {
     const saved = readJson(this.file('settings.json'));
     this.settings = { ...DEFAULTS };
     for (const k of Object.keys(DEFAULTS)) if (VALID[k].test(saved[k] ?? '')) this.settings[k] = saved[k];
-    this.lib = { apps: [], lastPlayed: {}, mode: 'balanced', ...readJson(this.file('library.json')) };
+    this.lib = { apps: [], lastPlayed: {}, minutes: {}, favourites: [], launcher: {}, meta: {}, sounds: true, stats: false, mode: 'balanced', ...readJson(this.file('library.json')) };
     this.ts = new Tailscale({
       bin: this.o.tailscale, marker: this.file('tailscale-owned'),
       upTimeout: this.o.tsUpTimeout, loginTimeout: this.o.tsLoginTimeout,
     });
     this.state = {
       away: null, online: true, pc: 'checking', runningId: 0, paired: null, pairing: null, busy: null, error: null,
-      login: null, measuring: false, link: null, external: false, battery: null, wifi: null,
+      login: null, measuring: false, link: null, external: false, battery: null, wifi: null, band: null,
       version: this.o.version, update: this.stagedVersion(),
     };
+    try { this.pictures = new Set(fs.readdirSync(this.file('art'))); } catch { this.pictures = new Set(); }
     this.netKey = null;
     this.queue = Promise.resolve();
     this.cancelled = false;
@@ -77,16 +78,60 @@ class Portal {
 
   view() {
     const s = this.state;
-    const apps = this.lib.apps.length ? this.lib.apps : [{ id: 0, name: 'Desktop', art: null }];
-    const last = this.lib.lastPlayed;
-    const games = [...apps]
-      .sort((a, b) => (last[b.id] || 0) - (last[a.id] || 0))
-      .map((g) => ({ ...g, running: g.id !== 0 && g.id === s.runningId }));
-    games.sort((a, b) => b.running - a.running);
+    const games = this.tiles();
     return {
-      ...s, games, mode: this.lib.mode, settings: this.settings, missing: this.missing,
+      ...s, games, sounds: this.lib.sounds, stats: this.lib.stats, mode: this.lib.mode, settings: this.settings, missing: this.missing,
       plan: plan(this.lib.mode, s.link, !!s.away, this.o.screen()),
     };
+  }
+
+  // One tile per game: apps with the same title and different launchers share one.
+  tiles() {
+    const apps = this.lib.apps.length ? this.lib.apps : [{ id: 0, name: 'Desktop', art: null }];
+    const tiles = new Map();
+    for (const app of apps) {
+      const m = this.lib.meta[app.name] || {};
+      const title = m.title || app.name;
+      const t = tiles.get(title) || {
+        title, art: null, hero: null, logo: null, genre: m.genre || '', pad: m.pad || '', launchers: [],
+        last: 0, minutes: 0, running: false, favourite: this.lib.favourites.includes(title),
+      };
+      t.launchers.push({ id: app.id, name: m.variant || '' });
+      t.art ||= app.art;
+      t.hero ||= this.cached(m.hero);
+      t.logo ||= this.cached(m.logo);
+      t.last = Math.max(t.last, this.lib.lastPlayed[app.id] || 0);
+      t.minutes += this.lib.minutes[app.id] || 0;
+      if (app.id && app.id === this.state.runningId) { t.running = true; t.runningId = app.id; }
+      tiles.set(title, t);
+    }
+    for (const t of tiles.values()) {
+      const usual = t.launchers.find((l) => l.id === t.runningId) || t.launchers.find((l) => l.id === this.lib.launcher[t.title]);
+      t.id = (usual || t.launchers[0]).id;
+      t.launcherChosen = !!usual || t.launchers.length === 1;
+    }
+    return [...tiles.values()].sort((a, b) => b.running - a.running || b.last - a.last || a.title.localeCompare(b.title));
+  }
+
+  cached(name) {
+    if (!name || !this.pictures?.has(name)) return null;
+    return pathToFileURL(path.join(this.o.dir, 'art', name)).href;
+  }
+
+  saveLib() { writeJson(this.file('library.json'), this.lib); }
+
+  favourite(title) {
+    const f = this.lib.favourites;
+    this.lib.favourites = f.includes(title) ? f.filter((t) => t !== title) : [...f, title];
+    this.saveLib();
+    this.set({});
+  }
+
+  option(name) {
+    if (!['sounds', 'stats'].includes(name)) return;
+    this.lib[name] = !this.lib[name];
+    this.saveLib();
+    this.set({});
   }
 
   set(patch) {
@@ -229,8 +274,29 @@ class Portal {
       app.art = have ? pathToFileURL(file).href : null;
     }
     this.lib.apps = apps;
-    writeJson(this.file('library.json'), this.lib);
+    this.saveLib();
     this.set({ paired: true, pairing: null });
+    this.loadPictures(); // not awaited: the games are usable without them
+  }
+
+  nas() { return this.state.away ? this.settings.nasAway : this.settings.nasHome; }
+
+  async loadPictures() {
+    const meta = await sys.library(this.nas(), this.o.nasPort);
+    if (!Object.keys(meta).length) return;
+    this.lib.meta = meta;
+    this.saveLib();
+    this.set({});
+    for (const m of Object.values(meta)) {
+      for (const name of [m.logo, m.hero]) {
+        if (this.closed || this.state.external) return; // never compete with a stream; the rest comes next time
+        if (!name || this.pictures.has(name)) continue;
+        if (await sys.picture(this.nas(), this.o.nasPort, name, path.join(this.o.dir, 'art', name))) {
+          this.pictures.add(name);
+          this.set({});
+        }
+      }
+    }
   }
 
   async measure() {
@@ -239,7 +305,7 @@ class Portal {
     const host = this.state.away ? this.settings.nasAway : this.settings.nasHome;
     const link = await sys.measure(host, this.o.nasPort, { windowMs: this.o.speedWindow });
     this.measuredAt = Date.now();
-    this.set({ link, measuring: false });
+    this.set({ link, measuring: false, band: await sys.wifiBand() });
   }
 
   retest() { return this.serial(async () => { if (!this.state.busy && !this.missing) { this.appsStale = true; await this.refresh(); await this.measure(); } }); }
@@ -290,9 +356,10 @@ class Portal {
 
   // ---- play ----
 
-  async play(appId) {
+  // replace: the user agreed to close the game that is running.
+  async play(appId, replace = false) {
     if (this.missing || this.state.busy || this.state.external || this.state.login) return;
-    const app = this.view().games.find((g) => g.id === appId) || this.view().games[0];
+    const app = this.lib.apps.find((g) => g.id === appId) || this.lib.apps[0] || { id: 0, name: 'Desktop' };
     this.cancelled = false;
     this.set({ error: null, busy: { kind: 'preparing', name: app.name } });
     await this.queue; // let a running network check finish
@@ -315,11 +382,19 @@ class Portal {
     if (this.cancelled) return this.set({ busy: null });
 
     // "Desktop" tile with id 0 is the placeholder shown before the list was ever loaded.
-    const real = appId ? app : this.view().games.find((g) => g.name === 'Desktop') || this.view().games[0];
+    const real = appId ? app : this.lib.apps.find((g) => g.name === 'Desktop') || this.lib.apps[0];
     const chosen = this.view().plan;
+    if (replace && info.currentGame && info.currentGame !== real.id) {
+      this.set({ busy: { kind: 'stopping', name: real.name }, external: true });
+      const quit = await this.moonlightRun(['quit', this.settings.pcHost], { timeout: 45000 });
+      if (quit.code !== 0) return this.fail('Could not close the other game', 'Close it on the PC and try again.', () => this.play(appId, true));
+      if (this.cancelled) return this.set({ busy: null, external: false });
+    }
+    const title = this.lib.meta[real.name]?.title;
+    if (title) this.lib.launcher[title] = real.id;
     this.set({ busy: { kind: 'streaming', name: real.name }, external: true });
     const started = Date.now();
-    const r = await this.moonlightRun(sys.streamArgs(this.settings.pcHost, real.name, chosen), { onChild: (c) => { this.moonlight = c; } });
+    const r = await this.moonlightRun(sys.streamArgs(this.settings.pcHost, real.name, chosen, this.lib.stats), { onChild: (c) => { this.moonlight = c; } });
     this.moonlight = null;
     if (this.closed) return;
     this.o.onFocus();
@@ -330,7 +405,8 @@ class Portal {
         : 'Moonlight closed right away. Check that the PC is awake and paired.', () => this.play(appId));
     } else {
       this.lib.lastPlayed[real.id] = Date.now();
-      writeJson(this.file('library.json'), this.lib);
+      this.lib.minutes[real.id] = (this.lib.minutes[real.id] || 0) + Math.round((Date.now() - started) / 60000);
+      this.saveLib();
     }
     await this.serial(() => this.refresh());
   }

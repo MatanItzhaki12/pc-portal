@@ -59,6 +59,11 @@ async function world(opts = {}) {
       return res.end('sent');
     }
     if (req.url === '/ping') return res.end('pong');
+    if (req.url.startsWith('/library/')) {
+      const file = w.libraryDir && path.join(w.libraryDir, path.basename(req.url));
+      if (!file || !fs.existsSync(file)) res.statusCode = 404;
+      return res.end(res.statusCode === 404 ? '' : fs.readFileSync(file));
+    }
     res.end(Buffer.alloc(w.speedBytes, 7));
   });
   const udp = dgram.createSocket('udp4');

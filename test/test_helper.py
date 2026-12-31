@@ -2,6 +2,7 @@
 import os
 import socket
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -47,6 +48,20 @@ class Helper(unittest.TestCase):
             self.assertEqual(self.get(f"/speed?mb={bad}")[0], 400)
         self.assertEqual(self.get("/etc/passwd")[0], 404)
         self.assertEqual(self.get("/wake")[0], 404)
+
+    def test_library_serves_only_its_own_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("library.json", "0123456789abcdef.jpg", "secret.txt"):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write("x")
+            old, helper.LIBRARY = helper.LIBRARY, d
+            try:
+                self.assertEqual(self.get("/library/library.json"), (200, b"x"))
+                self.assertEqual(self.get("/library/0123456789abcdef.jpg")[0], 200)
+                for bad in ("secret.txt", "../library.json", "%2e%2e/x.png", "12.png", ""):
+                    self.assertEqual(self.get(f"/library/{bad}")[0], 404, bad)
+            finally:
+                helper.LIBRARY = old
 
     def test_one_speed_test_at_a_time(self):
         with helper.speed_lock:

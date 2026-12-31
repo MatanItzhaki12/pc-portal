@@ -41,7 +41,11 @@ test('plan: slow link trades what the mode says, with a margin', () => {
   const perf = plan('performance', link, true);
   assert.deepEqual([q.width, q.fps], [1280, 30]);
   assert.equal(perf.fps, 60);
-  assert.ok(perf.width < 1280);
+  // A stretched small picture looks pixelated, so no link and no mode may shrink it.
+  for (const mbps of [0.5, 2, 6, 12, 50]) for (const m of ['quality', 'balanced', 'performance']) for (const away of [true, false]) {
+    const x = plan(m, { delayMs: 200, jitterMs: 90, mbps }, away);
+    assert.deepEqual([x.width, x.height], [1280, 800]);
+  }
   for (const x of [q, perf, plan('balanced', link, true)]) assert.ok(x.bitrate < 8000 * 0.75, x.words);
 });
 
@@ -54,6 +58,42 @@ test('plan: unsteady links get more headroom, measurement failure is safe, docke
   assert.equal(plan('balanced', { mbps: NaN }).bitrate, plan('balanced', null).bitrate);
   assert.equal(plan('quality', { delayMs: 2, jitterMs: 0, mbps: 500 }, false, { width: 1920, height: 1080 }).width, 1920);
   assert.equal(plan('nonsense', null).mode, 'balanced');
+});
+
+// ---- the game list ----
+
+test('launchers of one game share a tile, which remembers the last one used', async () => {
+  const { w, p, done } = await setup();
+  try {
+    p.lib.apps = [{ id: 1, name: 'Desktop', art: null }, { id: 5, name: 'Big Game (One)', art: 'a' }, { id: 6, name: 'Big Game (Two)', art: 'b' }];
+    p.lib.meta = { 'Big Game (One)': { title: 'Big Game', variant: 'One' }, 'Big Game (Two)': { title: 'Big Game', variant: 'Two' } };
+    const tile = () => p.view().games.find((g) => g.title === 'Big Game');
+    assert.equal(p.view().games.length, 2);
+    assert.deepEqual(tile().launchers.map((l) => l.name), ['One', 'Two']);
+    assert.equal(tile().launcherChosen, false);
+    p.lib.launcher['Big Game'] = 6;
+    assert.deepEqual([tile().id, tile().launcherChosen], [6, true]);
+    p.state.runningId = 5;
+    assert.deepEqual([p.view().games[0].title, tile().id, tile().running], ['Big Game', 5, true]);
+    p.favourite('Big Game');
+    assert.equal(tile().favourite, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(w.options.dir, 'library.json'))).favourites[0], 'Big Game');
+  } finally { await done(); }
+});
+
+test('playing another game closes the running one only when asked to', async () => {
+  const { w, p, done } = await setup();
+  try {
+    await p.start();
+    w.set({ currentGame: 2 });
+    await p.play(3, true);
+    const verbs = w.calls('flatpak').map((c) => c.find((x) => ['quit', 'stream', 'list'].includes(x))).filter((v) => v && v !== 'list');
+    assert.deepEqual(verbs.slice(0, 2), ['quit', 'stream']);
+  } finally { await done(); }
+});
+
+test('only plain picture names are fetched', async () => {
+  for (const bad of ['../x.png', 'a/b.jpg', 'x.svg', '']) assert.equal(await sys.picture('127.0.0.1', 1, bad, '/nonexistent/x'), false);
 });
 
 // ---- helpers ----

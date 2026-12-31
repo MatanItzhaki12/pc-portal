@@ -102,7 +102,7 @@ async function gatewayMac(proc, route) {
 
 // ---- link test against the NAS helper ----
 
-async function measure(host, port = NAS_PORT, { windowMs = 4000, mb = 16 } = {}) {
+async function measure(host, port = NAS_PORT, { windowMs = 2500, mb = 16, enough = 75 } = {}) {
   try {
     const times = [];
     for (let i = 0; i < 8; i++) {
@@ -114,7 +114,9 @@ async function measure(host, port = NAS_PORT, { windowMs = 4000, mb = 16 } = {})
     const sorted = [...times].sort((a, b) => a - b);
     const delayMs = sorted[4];
     const jitterMs = times.slice(1).reduce((s, t, i) => s + Math.abs(t - times[i]), 0) / (times.length - 1);
-    const mbps = await throughput(`http://${host}:${port}/speed?mb=${mb}`, windowMs);
+    // Wi-Fi dips for seconds at a time and never reads too high, so the best of a few tries is the truth.
+    let mbps = 0;
+    for (let i = 0; i < 3 && mbps < enough; i++) mbps = Math.max(mbps, (await throughput(`http://${host}:${port}/speed?mb=${mb}`, windowMs)) || 0);
     return mbps ? { delayMs, jitterMs, mbps } : null;
   } catch {
     return null;
@@ -266,9 +268,10 @@ function parseAppList(out) {
     .map((f) => ({ id: Number(f[1]), name: f[0], art: f[6].startsWith('file:') ? f[6] : null }));
 }
 
-function streamArgs(host, app, p) {
+function streamArgs(host, app, p, stats = false) {
   return ['stream', '--resolution', `${p.width}x${p.height}`, '--fps', String(p.fps), '--bitrate', String(p.bitrate),
-    '--video-codec', p.codec, '--display-mode', 'fullscreen', '--', host, app];
+    '--video-codec', p.codec, '--display-mode', 'fullscreen', '--no-hdr',
+    stats ? '--performance-overlay' : '--no-performance-overlay', '--', host, app];
 }
 
 // ---- Deck status ----
@@ -295,7 +298,40 @@ function wifiBars(proc) {
   return Number.isFinite(quality) ? Math.max(0, Math.min(4, Math.ceil((quality / 70) * 4))) : null;
 }
 
+// '2.4', '5' or '6' (GHz), or null when unknown.
+async function wifiBand() {
+  const r = await run('iw', ['dev', 'wlan0', 'link'], { timeout: 3000 });
+  const mhz = Number((r.out.match(/freq: (\d+)/) || [])[1]);
+  return !mhz ? null : mhz < 3000 ? '2.4' : mhz < 5930 ? '5' : '6';
+}
+
+// What the NAS helper knows about the games: title, launcher, background, logo, input. {} when it has nothing.
+async function library(host, port) {
+  try {
+    const r = await request(`http://${host}:${port}/library/library.json`, { timeout: 5000 });
+    return (r.status === 200 && JSON.parse(String(r.body)).games) || {};
+  } catch {
+    return {};
+  }
+}
+
+const PICTURE = /^[0-9a-f]{16}\.jpg$|^\d{1,10}\.png$/;
+async function picture(host, port, name, file) {
+  if (!PICTURE.test(name)) return false;
+  try {
+    const r = await request(`http://${host}:${port}/library/${name}`, { timeout: 15000 });
+    if (r.status !== 200 || !r.body.length) return false;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file + '.tmp', r.body);
+    fs.renameSync(file + '.tmp', file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
+  wifiBand, library, picture,
   MOONLIGHT_ID, NAS_PORT, sleep, run, request, defaultRoute, gatewayMac, answers, measure, magicPacket, wakeLocal,
   identity, serverInfo, appList, parseAppXml, boxArt, parseAppList, streamArgs, battery, wifiBars, read,
 };

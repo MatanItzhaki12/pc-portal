@@ -17,6 +17,7 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - ./pc_portal_helper.py:/app/pc_portal_helper.py:ro
+      - ./library:/library:ro   # optional: library.json and pictures for the games
     command: ["python3", "-u", "/app/pc_portal_helper.py"]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://${PC_PORTAL_LAN}:47900/ping"]

@@ -16,8 +16,8 @@ function start() {
   const test = process.env.PCP_TEST ? require(process.env.PCP_TEST) : {};
   win = new BrowserWindow({
     width: 1280, height: 800, useContentSize: true, show: true, frame: false, fullscreen: !process.env.PCP_TEST,
-    backgroundColor: '#0d121b', title: 'PC Portal',
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false, ...test.webPreferences },
+    backgroundColor: '#0c1016', title: 'PC Portal',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required', ...test.webPreferences },
   });
   win.setMenu(null);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -46,7 +46,9 @@ function start() {
       try { fs.writeFileSync(portal.file('loaded'), ''); } catch { /* the trial then rolls back */ }
       return portal.view();
     },
-    play: (id) => { portal.play(Number(id)); },
+    play: (a) => { portal.play(Number(a?.id), a?.replace === true); },
+    favourite: (title) => portal.favourite(String(title)),
+    option: (name) => portal.option(name),
     stopGame: () => { portal.stopGame(); },
     mode: (m) => portal.setMode(m),
     retest: () => { portal.retest(); },
