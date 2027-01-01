@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fake tailscale and flatpak/Moonlight, chosen by the file name they are linked as.
+"""Fake tailscale and streaming engine, chosen by the file name they are linked as.
 State lives in the directory named by FAKE_DIR."""
 import json
 import os
@@ -53,11 +53,9 @@ if name == "tailscale":
         sys.exit(2)
     sys.exit(0)
 
-# flatpak run com.moonlight_stream.Moonlight <action> ...
-if args[0] == "kill":
-    save(killed=True)
-    sys.exit(0)
-action = args[2]
+# pc-portal-engine <action> ...
+action = args[0]
+say = lambda event, **more: print(json.dumps({"event": event, **more}), flush=True)
 if action == "list":
     if not s.get("paired", True):
         print("Computer PC has not been paired. Please open Moonlight to pair before retrieving games list.", file=sys.stderr)
@@ -72,11 +70,14 @@ elif action == "pair":
         save(paired=True)
 elif action == "stream":
     if s.get("streamFails"):
-        print("Starting RTSP handshake failed", file=sys.stderr)
+        say("failed", text="Starting RTSP handshake failed")
         sys.exit(1)
+    for step in ({"event": "searching"}, {"event": "session"}, {"event": "stage", "name": "RTSP handshake"}):
+        say(**step)
+        time.sleep(s.get("stepSeconds", 0))
+    say("connected")
     end = time.time() + s.get("streamSeconds", 0.5)
-    save(killed=False)
-    while time.time() < end and not load().get("killed"):
+    while time.time() < end:
         time.sleep(0.05)
 elif action == "quit":
     save(currentGame=0)

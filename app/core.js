@@ -11,6 +11,12 @@ const { Tailscale } = require('./tailscale');
 // Empty until ~/.config/pc-portal/settings.json or the Settings page fills them in.
 const DEFAULTS = { pcHost: '', pcMac: '', nasHome: '', nasAway: '', routerMac: '', location: 'auto' };
 const REQUIRED = ['pcHost', 'pcMac', 'nasHome', 'nasAway'];
+const SCREENS = ['Desktop', 'Steam Big Picture']; // the PC itself, not a game
+const POWER_OFF = 'PC Portal Shut Down'; // the Sunshine entry that turns the PC off, never shown
+const BUTTONS = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9 }; // as the browser counts them
+const COMBOS = ['start+select', 'l3+r3', 'select+r1']; // the same names as in pad.py
+// The engine's own names for its steps, in words that fit under the picture.
+const STAGES = [['name resolution', 'Looking up your PC.'], ['rtsp', 'Agreeing on the picture.'], ['control', 'Connecting the controls.'], ['video', 'Opening the picture.'], ['audio', 'Opening the sound.'], ['input', 'Connecting the controls.']];
 const INSTALL = path.resolve(__dirname, '../..'); // <install>/resources/app/core.js
 
 const VALID = {
@@ -35,12 +41,13 @@ class Portal {
     const home = process.env.HOME || '';
     this.o = {
       dir: path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'pc-portal'),
-      flatpak: 'flatpak',
+      engine: null, // the streaming part, built from Moonlight; see engine/
       tailscale: '/opt/tailscale/tailscale',
-      moonlightConf: path.join(home, '.var/app', sys.MOONLIGHT_ID, 'config/Moonlight Game Streaming Project/Moonlight.conf'),
+      oldIdentity: path.join(home, sys.OLD_MOONLIGHT, sys.IDENTITY),
       proc: '/proc', sys: '/sys',
       version: require('./package.json').version,
       nextPackage: path.join(`${INSTALL}.next`, 'resources/app/package.json'), // staged by updater.py
+      updater: path.join(__dirname, 'updater.py'),
       pcPort: 47989, nasPort: sys.NAS_PORT,
       wakeTargets: null,
       wakeTimeout: 180000, wakeResend: 15000, pollMs: 2000, shortStream: 10000, speedWindow: 2500,
@@ -48,14 +55,18 @@ class Portal {
       screen: () => ({ width: 1280, height: 800 }),
       onChange: () => {}, onFocus: () => {},
       menu: null, // (onAction) => ({ send, stop }): the menu over the stream, see menu.js
-      leaveTimeout: 6000,
+      leaveTimeout: 6000, powerOffTimeout: 90000,
       awakePort: 135,
       ...opts,
     };
+    this.o.engine ||= this.file('engine/pc-portal-engine');
+    this.o.moonlightConf ||= this.file(path.join('identity', sys.IDENTITY));
+    this.adoptIdentity();
     const saved = readJson(this.file('settings.json'));
     this.settings = { ...DEFAULTS };
     for (const k of Object.keys(DEFAULTS)) if (VALID[k].test(saved[k] ?? '')) this.settings[k] = saved[k];
-    this.lib = { apps: [], lastPlayed: {}, minutes: {}, favourites: [], launcher: {}, meta: {}, menuHints: 0, sounds: true, stats: false, mode: 'balanced', ...readJson(this.file('library.json')) };
+    this.lib = { apps: [], lastPlayed: {}, minutes: {}, favourites: [], launcher: {}, meta: {}, menuHints: 0, sounds: true, stats: false, calm: false, swap: false, combo: COMBOS[0], buttons: {}, mode: 'auto', ...readJson(this.file('library.json')) };
+    if (!this.lib.autoSeen) Object.assign(this.lib, { autoSeen: true, mode: 'auto' }); // once, when auto is new to this device
     this.ts = new Tailscale({
       bin: this.o.tailscale, marker: this.file('tailscale-owned'),
       upTimeout: this.o.tsUpTimeout, loginTimeout: this.o.tsLoginTimeout,
@@ -63,7 +74,7 @@ class Portal {
     this.state = {
       away: null, online: true, pc: 'checking', runningId: 0, paired: null, pairing: null, busy: null, error: null,
       login: null, measuring: false, link: null, external: false, battery: null, wifi: null, band: null,
-      version: this.o.version, update: this.stagedVersion(),
+      version: this.o.version, update: this.stagedVersion(), engine: this.engineVersion(), updates: {},
     };
     try { this.pictures = new Set(fs.readdirSync(this.file('art'))); } catch { this.pictures = new Set(); }
     this.netKey = null;
@@ -71,6 +82,15 @@ class Portal {
     this.cancelled = false;
     this.moonlight = null;
     this.closed = false;
+  }
+
+  // Whoever paired with the separate Moonlight app stays paired.
+  adoptIdentity() {
+    const to = this.o.moonlightConf;
+    if (fs.existsSync(to) || !sys.identity(this.o.oldIdentity)) return;
+    fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
+    fs.copyFileSync(this.o.oldIdentity, to);
+    fs.chmodSync(to, 0o600);
   }
 
   file(name) { return path.join(this.o.dir, name); }
@@ -81,16 +101,20 @@ class Portal {
 
   view() {
     const s = this.state;
-    const games = this.tiles();
+    const tiles = this.tiles();
+    const games = tiles.filter((t) => !SCREENS.includes(t.launchers[0].app));
     return {
-      ...s, games, sounds: this.lib.sounds, stats: this.lib.stats, mode: this.lib.mode, settings: this.settings, missing: this.missing,
+      ...s, games: games.length ? games : tiles, screens: games.length ? tiles.filter((t) => !games.includes(t)) : [],
+      combo: COMBOS.includes(this.lib.combo) ? this.lib.combo : COMBOS[0], buttons: { ...BUTTONS, ...this.lib.buttons },
+      canPowerOff: s.pc === 'on' && !!this.powerApp, sounds: this.lib.sounds, stats: this.lib.stats, calm: this.lib.calm, swap: this.lib.swap, mode: this.lib.mode, settings: this.settings, missing: this.missing,
       plan: plan(this.lib.mode, s.link, !!s.away, this.o.screen()),
     };
   }
 
   // One tile per game: apps with the same title and different launchers share one.
   tiles() {
-    const apps = this.lib.apps.length ? this.lib.apps : [{ id: 0, name: 'Desktop', art: null }];
+    const known = this.lib.apps.filter((a) => a.name !== POWER_OFF);
+    const apps = known.length ? known : [{ id: 0, name: 'Desktop', art: null }];
     const tiles = new Map();
     for (const app of apps) {
       const m = this.lib.meta[app.name] || {};
@@ -116,6 +140,8 @@ class Portal {
     return [...tiles.values()].sort((a, b) => b.running - a.running || b.last - a.last || a.title.localeCompare(b.title));
   }
 
+  get powerApp() { return this.lib.apps.find((a) => a.name === POWER_OFF); }
+
   cached(name) {
     if (!name || !this.pictures?.has(name)) return null;
     return pathToFileURL(path.join(this.o.dir, 'art', name)).href;
@@ -130,8 +156,47 @@ class Portal {
     this.set({});
   }
 
+  // Settings, Updates. One at a time, and never next to a stream: a download would fight it for the network.
+  async update(what) {
+    if (!['app', 'engine'].includes(what) || this.updating || this.state.external) return;
+    this.updating = true;
+    const tell = (text) => this.set({ updates: { ...this.state.updates, [what]: text }, engine: this.engineVersion() });
+    tell(what === 'engine' ? 'Getting the newest' : 'Looking');
+    const r = await sys.run('python3', [this.o.updater, ...(what === 'engine' ? ['engine'] : [])], { timeout: 20 * 60000 });
+    this.updating = false;
+    this.state.update = this.stagedVersion();
+    tell(what === 'engine' ? r.out.trim().split('\n').pop() || 'Could not update' : /skipped/.test(r.out) ? 'Could not update' : 'Up to date');
+  }
+
+  engineVersion() {
+    const build = sys.read(path.join(path.dirname(this.o.engine), 'build.txt')).trim();
+    return build.split('-')[0] || null;
+  }
+
+  // Give an action another button. The action that had it gets the old one, so none is ever lost. null puts all back.
+  button(change) {
+    if (!change) this.lib.buttons = {};
+    else {
+      const now = { ...BUTTONS, ...this.lib.buttons };
+      const { action, index } = change;
+      if (!Object.hasOwn(now, action) || !Number.isInteger(index) || index < 0 || index > 11) return;
+      const other = Object.keys(now).find((a) => now[a] === index);
+      if (other) now[other] = now[action];
+      now[action] = index;
+      this.lib.buttons = now;
+    }
+    this.saveLib();
+    this.set({});
+  }
+
+  nextCombo() {
+    this.lib.combo = COMBOS[(COMBOS.indexOf(this.lib.combo) + 1) % COMBOS.length];
+    this.saveLib();
+    this.set({});
+  }
+
   option(name) {
-    if (!['sounds', 'stats'].includes(name)) return;
+    if (!['sounds', 'stats', 'calm', 'swap'].includes(name)) return;
     this.lib[name] = !this.lib[name];
     this.saveLib();
     this.set({});
@@ -148,7 +213,7 @@ class Portal {
   menuView() {
     const v = this.view();
     const name = this.state.busy?.name || '';
-    return { title: this.lib.meta[name]?.title || name, mode: v.mode, words: v.plan.words, stats: v.stats, battery: v.battery, band: v.band, live: this.live || null };
+    return { title: this.lib.meta[name]?.title || name, mode: v.mode, words: v.plan.words, stats: v.stats, battery: v.battery, band: v.band, live: this.live || null, combo: v.combo };
   }
 
   fromMenu({ action, value }) {
@@ -170,7 +235,7 @@ class Portal {
   leave(then) {
     this.after = then;
     clearTimeout(this.leaving);
-    this.leaving = setTimeout(() => { if (this.moonlight) sys.run(this.o.flatpak, ['kill', sys.MOONLIGHT_ID], { timeout: 5000 }); }, this.o.leaveTimeout);
+    this.leaving = setTimeout(() => { this.endStream(); }, this.o.leaveTimeout);
   }
 
   async watchLink() {
@@ -222,7 +287,11 @@ class Portal {
     return { online: true, away: !home };
   }
 
-  start() { return this.connect(); }
+  async start() {
+    // The first start after an install: the engine is a separate download.
+    if (!fs.existsSync(this.o.engine)) this.update('engine').then(() => { if (fs.existsSync(this.o.engine)) this.connect(); });
+    return this.connect();
+  }
 
   connect() {
     this.ts.cancel(); // a sign-in still waiting from last time would hold the queue
@@ -258,6 +327,7 @@ class Portal {
   // Called on a timer by the shell.
   async tick() {
     this.set({ battery: sys.battery(this.o.sys), wifi: sys.wifiBars(this.o.proc), update: this.stagedVersion() });
+    this.warnBattery();
     if (this.missing || this.state.busy || this.state.external || this.state.measuring || this.state.login || this.ticking) return;
     this.ticking = true;
     try {
@@ -302,11 +372,57 @@ class Portal {
     if (!wasOn || this.appsStale || this.state.paired === null) await this.loadApps(info);
   }
 
+  async endStream() {
+    const child = this.moonlight;
+    child?.kill('SIGTERM');
+    await sys.sleep(1500);
+    if (child && this.moonlight === child) child.kill('SIGKILL');
+  }
+
+  // Changed your mind while it still connects.
+  cancelStream() {
+    if (this.state.busy?.kind !== 'streaming' || this.state.busy.connected || !this.moonlight) return;
+    this.after = 'cancel';
+    this.endStream();
+  }
+
+  // Once per stream, over the game, while there is time to find a charger.
+  warnBattery() {
+    const b = this.state.battery;
+    if (!this.menu || this.warned || !b || b.charging || b.percent > 15) return;
+    this.warned = true;
+    this.menu.send({ hint: true, text: `Battery at ${b.percent}%` });
+  }
+
+  // The engine prints one JSON line per step. Each moves the picture forward; the last one means the game is on screen.
+  follow(name) {
+    let rest = '';
+    let stages = 0;
+    const title = this.lib.meta[name]?.title || name;
+    const step = (progress, text, connected = false) => {
+      if (this.state.busy?.kind === 'streaming') this.set({ busy: { ...this.state.busy, title, progress: Math.max(progress, this.state.busy.progress || 0), step: text, connected } });
+    };
+    return (text, log) => {
+      if (log) return; // only stdout carries the steps
+      const lines = (rest + text).split('\n');
+      rest = lines.pop();
+      for (const line of lines) {
+        let m;
+        try { m = JSON.parse(line); } catch { continue; }
+        if (m.event === 'searching') step(0.3, 'Found the way to your PC.');
+        else if (m.event === 'app') step(0.4, 'Your PC answered.');
+        else if (m.event === 'session') step(0.5, 'Starting it on your PC.');
+        else if (m.event === 'stage') step(Math.min(0.95, 0.5 + ++stages * 0.05), STAGES.find(([word]) => m.name?.toLowerCase().includes(word))?.[1] || 'Linking your PC to this Deck.');
+        else if (m.event === 'connected') step(1, '', true);
+        else if (['failed', 'error'].includes(m.event)) this.said = m.text;
+        else if (m.event === 'stageFailed') this.said = `It stopped at: ${m.name}.`;
+      }
+    };
+  }
+
   async moonlightRun(args, opts) {
-    const r = await sys.run(this.o.flatpak, ['run', sys.MOONLIGHT_ID, ...args], opts);
-    // Killing "flatpak run" can leave the sandbox running.
-    if (r.code === -2) await sys.run(this.o.flatpak, ['kill', sys.MOONLIGHT_ID], { timeout: 5000 });
-    return r;
+    const env = { XDG_CONFIG_HOME: path.resolve(this.o.moonlightConf, '../..') };
+    return sys.run(this.o.engine, args, { ...opts, env });
   }
 
   async loadApps(info) {
@@ -319,7 +435,7 @@ class Portal {
       if (!apps) {
         if (/not been paired/i.test(r.err + r.out)) return this.set({ paired: false });
         this.appsStale = true;
-        if (r.code === -1 || /not installed/i.test(r.err)) this.fail('Moonlight is missing', 'Install Moonlight from the Discover store, then try again.', () => this.connect());
+        if (r.code === -1 || /not installed/i.test(r.err)) this.fail('The streaming part is missing', 'Get it in Settings, under Updates.', () => this.connect());
         return;
       }
     }
@@ -434,7 +550,7 @@ class Portal {
     this.set({ pc: 'on', busy: { kind: 'preparing', name: app.name } });
     if (this.state.paired !== true) await this.loadApps(info);
     if (this.state.paired === false) return this.set({ busy: null });
-    if (this.state.paired !== true) return this.fail('Could not read your games', 'Moonlight did not answer. Check the PC and try again.', () => this.play(appId));
+    if (this.state.paired !== true) return this.fail('Could not read your games', 'Your PC did not send the list. Check it and try again.', () => this.play(appId));
     if (!this.state.link || Date.now() - this.measuredAt > 10 * 60000) await this.measure();
     if (this.cancelled) return this.set({ busy: null });
 
@@ -448,13 +564,15 @@ class Portal {
     }
     const title = this.lib.meta[real.name]?.title;
     if (title) this.lib.launcher[title] = real.name; // names, because Sunshine changes an id when the cover changes
-    this.set({ busy: { kind: 'streaming', name: real.name }, external: true });
+    this.set({ busy: { kind: 'streaming', name: real.name, title, progress: 0.25 }, external: true });
+    this.said = null;
+    this.warned = false;
     const started = Date.now();
-    this.menu = this.o.menu?.((a) => this.fromMenu(a)) || null;
+    this.menu = this.o.menu?.((a) => this.fromMenu(a), this.view().combo) || null;
     let r;
     do { // again with other picture settings when the menu asked for that
       this.after = null;
-      r = await this.moonlightRun(sys.streamArgs(this.settings.pcHost, real.name, this.view().plan, this.lib.stats), { onChild: (c) => { this.moonlight = c; } });
+      r = await this.moonlightRun(sys.streamArgs(this.settings.pcHost, real.name, this.view().plan, this.lib.stats, this.lib.swap), { onText: this.follow(real.name), onChild: (c) => { this.moonlight = c; } });
       clearTimeout(this.leaving);
       this.moonlight = null;
     } while (this.after === 'again' && !this.closed);
@@ -466,9 +584,9 @@ class Portal {
     const quick = Date.now() - started < this.o.shortStream;
     this.set({ busy: null, external: false });
     if (!asked && (r.code !== 0 || quick)) {
-      this.fail('The stream did not start', r.code === -1 ? 'Moonlight could not be started. Is it installed?'
-        : 'Moonlight closed right away. Check that the PC is awake and paired.', () => this.play(appId));
-    } else {
+      this.fail('The stream did not start', r.code === -1 ? 'The streaming part is missing. Get it in Settings, under Updates.'
+        : this.said || 'It closed right away. Check that the PC is awake and paired.', () => this.play(appId));
+    } else if (asked !== 'cancel') {
       this.lib.lastPlayed[real.name] = Date.now();
       this.lib.minutes[real.name] = (this.lib.minutes[real.name] || 0) + Math.round((Date.now() - started) / 60000);
       this.saveLib();
@@ -477,7 +595,20 @@ class Portal {
     if (asked === 'close') await this.stopGame();
   }
 
+  // The PC page: only turn it on, start nothing.
+  async turnOn() {
+    if (this.missing || this.state.busy || this.state.external || this.state.login) return;
+    this.cancelled = false;
+    this.set({ error: null, busy: { kind: 'waking', name: '', seconds: 0 } });
+    await this.queue;
+    if (!(await this.wake({ name: '' }, null))) return;
+    this.set({ busy: null, pc: 'on' });
+    this.appsStale = true;
+    await this.serial(() => this.refresh());
+  }
+
   async wake(app, appId) {
+    const again = () => (appId === null ? this.turnOn() : this.play(appId));
     const total = this.o.wakeTimeout;
     const started = Date.now();
     let sentAt = 0;
@@ -490,7 +621,7 @@ class Portal {
           sentOnce = true;
         } catch {
           if (!sentOnce) {
-            this.fail('Could not wake the PC', this.state.away ? 'The helper on the NAS did not answer.' : 'The wake signal could not be sent.', () => this.play(appId));
+            this.fail('Could not wake the PC', this.state.away ? 'The helper on the NAS did not answer.' : 'The wake signal could not be sent.', again);
             return null;
           }
         }
@@ -502,7 +633,7 @@ class Portal {
       if (elapsed >= total) {
         const off = await this.pcOffState();
         this.set({ pc: off });
-        this.fail('The PC did not wake up', 'It did not answer in time. Check that it has power and that Wake on LAN is on.', () => this.play(appId));
+        this.fail('The PC did not wake up', 'It did not answer in time. Check that it has power and that Wake on LAN is on.', again);
         return null;
       }
       await sys.sleep(this.o.pollMs);
@@ -531,6 +662,36 @@ class Portal {
     await this.serial(() => this.refresh());
   }
 
+  // Windows still asks about unsaved work: the command on the PC does not force anything.
+  async powerOff() {
+    if (this.state.busy || this.state.external || !this.powerApp) return;
+    this.set({ busy: { kind: 'poweroff' }, external: true, error: null });
+    const done = (title, text) => {
+      this.set({ busy: null, external: false });
+      this.o.onFocus();
+      if (title) this.fail(title, text, () => this.powerOff());
+    };
+    let info = await this.info();
+    const tls = sys.identity(this.o.moonlightConf);
+    if (info?.currentGame) { // Sunshine runs one thing at a time
+      await this.moonlightRun(['quit', this.settings.pcHost], { timeout: 45000 });
+      info = await this.info();
+    }
+    if (!info || !tls || !(await sys.launch(this.settings.pcHost, info.httpsPort, tls, this.powerApp.id))) {
+      return done('Could not shut down the PC', 'Sunshine did not accept it. Try again in a moment.');
+    }
+    const until = Date.now() + this.o.powerOffTimeout;
+    while (Date.now() < until && !this.closed) {
+      await sys.sleep(this.o.pollMs);
+      if (await this.info()) continue;
+      await sys.sleep(this.o.pollMs);
+      if (await this.info()) continue; // one lost answer is not a PC that is off
+      this.set({ pc: 'asleep', runningId: 0 });
+      return done();
+    }
+    done('The PC is still on', 'A program may be asking to save something. Look at it through Desktop.');
+  }
+
   cancel() {
     this.cancelled = true;
     if (this.state.login) {
@@ -555,10 +716,7 @@ class Portal {
     this.ts.stopped = true;
     this.ts.cancel();
     this.menu?.stop();
-    if (this.moonlight) {
-      await sys.run(this.o.flatpak, ['kill', sys.MOONLIGHT_ID], { timeout: 5000 });
-      this.moonlight?.kill();
-    }
+    if (this.moonlight) await this.endStream();
     await this.ts.release();
   }
 }

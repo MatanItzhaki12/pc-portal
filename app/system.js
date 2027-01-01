@@ -7,8 +7,10 @@ const https = require('https');
 const net = require('net');
 const dgram = require('dgram');
 const { spawn } = require('child_process');
+const { randomBytes } = require('crypto');
 
-const MOONLIGHT_ID = 'com.moonlight_stream.Moonlight';
+const OLD_MOONLIGHT = '.var/app/com.moonlight_stream.Moonlight/config'; // the separate app that older versions used
+const IDENTITY = 'Moonlight Game Streaming Project/Moonlight.conf';
 const NAS_PORT = 47900;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -21,14 +23,14 @@ function cleanEnv() {
 }
 
 // Start a command. Resolves {code, out, err}; code is -1 if it could not start, -2 on timeout.
-function run(file, args, { timeout = 0, onText, onChild } = {}) {
+function run(file, args, { timeout = 0, onText, onChild, env = {} } = {}) {
   return new Promise((resolve) => {
     let out = '';
     let err = '';
     let timedOut = false;
     let child;
     try {
-      child = spawn(file, args, { env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(file, args, { env: { ...cleanEnv(), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
       return resolve({ code: -1, out, err: e.message });
     }
@@ -36,7 +38,7 @@ function run(file, args, { timeout = 0, onText, onChild } = {}) {
     const timer = timeout ? setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeout) : null;
     const keep = (s, d) => (s + d).slice(-200000);
     child.stdout.on('data', (d) => { out = keep(out, d); onText?.(String(d)); });
-    child.stderr.on('data', (d) => { err = keep(err, d); onText?.(String(d)); });
+    child.stderr.on('data', (d) => { err = keep(err, d); onText?.(String(d), true); });
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out, err: e.message }); });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code: timedOut ? -2 : (code ?? -3), out, err }); });
   });
@@ -253,6 +255,20 @@ async function boxArt(host, httpsPort, tls, appId, file) {
   }
 }
 
+// Start an app on the PC without watching it: Sunshine runs its command as soon as a paired device asks.
+async function launch(host, httpsPort, tls, appId) {
+  const q = new URLSearchParams({
+    uniqueid: '0123456789ABCDEF', appid: appId, mode: '1280x800x60', additionalStates: 1, sops: 0,
+    rikey: randomBytes(16).toString('hex'), rikeyid: 1, localAudioPlayMode: 1, surroundAudioInfo: 196610,
+  });
+  try {
+    const r = await request(`https://${host}:${httpsPort}/launch?${q}`, { timeout: 15000, tls });
+    return /<root[^>]*status_code="200"/.test(String(r.body));
+  } catch {
+    return false;
+  }
+}
+
 // ---- Moonlight ----
 
 function csvRow(line) {
@@ -276,10 +292,10 @@ function parseAppList(out) {
     .map((f) => ({ id: Number(f[1]), name: f[0], art: f[6].startsWith('file:') ? f[6] : null }));
 }
 
-function streamArgs(host, app, p, stats = false) {
+function streamArgs(host, app, p, stats = false, swap = false) {
   return ['stream', '--resolution', `${p.width}x${p.height}`, '--fps', String(p.fps), '--bitrate', String(p.bitrate),
     '--video-codec', p.codec, '--display-mode', 'fullscreen', '--no-hdr',
-    stats ? '--performance-overlay' : '--no-performance-overlay', '--', host, app];
+    stats ? '--performance-overlay' : '--no-performance-overlay', swap ? '--swap-gamepad-buttons' : '--no-swap-gamepad-buttons', '--', host, app];
 }
 
 // ---- Deck status ----
@@ -342,6 +358,6 @@ async function picture(host, port, name, file) {
 
 module.exports = {
   wifiBand, library, picture,
-  MOONLIGHT_ID, NAS_PORT, sleep, run, request, defaultRoute, gatewayMac, answers, ping, measure, magicPacket, wakeLocal,
-  identity, serverInfo, appList, parseAppXml, boxArt, parseAppList, streamArgs, battery, wifiBars, read,
+  OLD_MOONLIGHT, IDENTITY, NAS_PORT, sleep, run, request, defaultRoute, gatewayMac, answers, ping, measure, magicPacket, wakeLocal,
+  identity, serverInfo, appList, launch, parseAppXml, boxArt, parseAppList, streamArgs, battery, wifiBars, read,
 };

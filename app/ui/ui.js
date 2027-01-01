@@ -19,15 +19,22 @@ let focused = null;
 let lastRunning = 0;
 const place = {}; // tab -> what had the focus there
 
-const TABS = ['play', 'library', 'pc'];
+const TABS = ['play', 'library', 'pc', 'settings'];
 const RECENT = 12;
 const FIELDS = [
   ['pcHost', 'PC address'], ['pcMac', 'PC MAC address'], ['nasHome', 'NAS address at home'], ['nasAway', 'NAS address away'],
 ];
+const MODES = ['auto', 'quality', 'balanced', 'performance'];
+// What a button can do here, and how each button is called on the Deck.
+const ACTIONS = [['a', 'Select'], ['b', 'Back'], ['x', 'Search, close game'], ['y', 'Favourite, test again'], ['lb', 'Tab to the left'], ['rb', 'Tab to the right'],
+  ['lt', 'Lower picture, skip back'], ['rt', 'Higher picture, skip ahead'], ['start', 'Open Settings']];
+const BUTTONS = { 0: 'A', 1: 'B', 2: 'X', 3: 'Y', 4: 'L1', 5: 'R1', 6: 'L2', 7: 'R2', 8: 'View', 9: 'Menu', 10: 'L3', 11: 'R3' };
+const COMBOS = { 'start+select': 'View and Menu', 'l3+r3': 'L3 and R3', 'select+r1': 'View and R1' };
+const keyName = (action) => BUTTONS[state?.buttons?.[action]] || '?';
 const LOCATION = { auto: 'Automatic', home: 'Always home', away: 'Always away' };
 const FILTERS = [
   ['all', 'All', () => true], ['fav', 'Favourites', (g) => g.favourite],
-  ['pad', 'Plays with controller', (g) => g.pad === 'full'], ['mouse', 'Needs mouse', (g) => g.pad === 'mouse'],
+  ['pad', 'Controller', (g) => g.pad === 'full'], ['mouse', 'Mouse', (g) => g.pad === 'mouse'],
 ];
 const STAR = '<svg viewBox="0 0 24 24"><path d="M12 2.6l2.9 6 6.5.9-4.7 4.6 1.1 6.5L12 17.5l-5.8 3.1 1.1-6.5L2.6 9.5l6.5-.9z"/></svg>';
 
@@ -45,6 +52,7 @@ function focus(e, quiet) {
   if ($('#overlay').hidden) place[tab] = e.id ? `#${e.id}` : e.dataset.title ? `[data-title="${CSS.escape(e.dataset.title)}"]` : e.dataset.row ? `[data-row="${e.dataset.row}"]` : null;
   if (e.classList.contains('capsule')) select(e.dataset.title);
   if (e.closest('#shelf, #grid, #rows')) e.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  if (e.dataset.top) $('#rows').scrollTop = 0; // show the first heading too
 }
 
 function ensureFocus() {
@@ -108,7 +116,7 @@ const hours = (m) => (m < 1 ? '' : m < 60 ? `${m} min played` : `${Math.round(m 
 function statusLine(g) {
   if (g.running) return 'Running on your PC now';
   const waiting = {
-    checking: 'Looking for your PC', asleep: 'Your PC is asleep. Play wakes it.', starting: 'Your PC is on. Sunshine is still starting.', setup: 'Finish the setup under Connection',
+    checking: 'Looking for your PC', asleep: 'Your PC is off. Play wakes it.', starting: 'Your PC is on. Sunshine is still starting.', setup: 'Finish the setup in Settings',
     waking: 'Waking your PC', unreachable: state.online ? 'Cannot reach home right now' : 'This device is offline',
   }[state.pc];
   if (waiting) return waiting;
@@ -117,28 +125,12 @@ function statusLine(g) {
 
 function drawPlay() {
   const g = current();
-  const picture = g.hero || g.art;
-  const image = picture ? `url("${picture}")` : blank(g.title);
-  const scenes = document.querySelectorAll('#portal .scene');
-  const shown = [...scenes].find((e) => e.classList.contains('on'));
-  if (!shown || shown.dataset.image !== image) {
-    const next = [...scenes].find((e) => e !== shown);
-    next.style.backgroundImage = image;
-    next.dataset.image = image;
-    shown?.classList.remove('on');
-    next.classList.add('on');
-    $('#backdrop').style.backgroundImage = image;
-  }
   // The portal turns orange once a game lives on the PC side, and closes when the PC cannot be reached.
   document.body.classList.toggle('pcside', g.running);
-  $('#portal').className = `portal${g.running ? ' pc' : ''}${['asleep', 'unreachable', 'setup'].includes(state.pc) ? ' shut' : ''}`;
-  $('#logo').hidden = !g.logo;
-  if (g.logo && $('#logo').src !== g.logo) $('#logo').src = g.logo;
-  $('#title').hidden = !!g.logo;
   $('#title').textContent = g.title;
   $('#title').classList.toggle('long', g.title.length > 34);
   $('#status').textContent = statusLine(g);
-  $('#play').textContent = state.paired === false ? 'Pair with PC' : g.running ? 'Resume' : state.pc === 'asleep' ? 'Wake and play' : 'Play';
+  $('#play').textContent = state.paired === false ? 'Pair with PC' : g.running ? 'Resume' : state.pc === 'asleep' ? 'Wake + play' : 'Play';
   $('#stop').hidden = !g.running;
   $('#launcher').hidden = g.launchers.length < 2 || g.running;
   $('#launcher').textContent = g.launcherChosen ? g.launchers.find((l) => l.id === g.id).name : 'Choose launcher';
@@ -176,7 +168,28 @@ function drawShelf() {
 const found = () => [...state.games]
   .filter(FILTERS.find((f) => f[0] === filter)[2])
   .filter((g) => g.title.toLowerCase().includes(query.toLowerCase()))
-  .sort((a, b) => a.title.localeCompare(b.title));
+  .sort((a, b) => (sort === 'last' ? b.last - a.last : sort === 'most' ? b.minutes - a.minutes : 0) || a.title.localeCompare(b.title));
+
+const SORTS = { name: 'A to Z', last: 'Last played', most: 'Most played' };
+let sort = localStorage.getItem('sort') || 'name';
+
+function nextSort() {
+  const all = Object.keys(SORTS);
+  sort = all[(all.indexOf(sort) + 1) % all.length];
+  localStorage.setItem('sort', sort);
+  render();
+}
+
+// A game you have not had in front of you just now, ready to start.
+function surprise() {
+  const games = found().filter((g) => g.title !== selected);
+  if (!games.length) return;
+  const g = games[Math.floor(Math.random() * games.length)];
+  place.play = '#play';
+  go('play');
+  select(g.title);
+  sound('open');
+}
 
 function drawLibrary() {
   const at = $('#filters').contains(focused) ? [...$('#filters').children].indexOf(focused) : -1;
@@ -184,7 +197,8 @@ function drawLibrary() {
     const b = button(`${label} ${state.games.filter(test).length}`, () => { filter = id; render(); });
     b.classList.toggle('on', id === filter);
     return b;
-  }), (() => { const b = button(query ? `Search: ${query}` : 'Search', openSearch); b.classList.toggle('on', !!query); return b; })());
+  }), (() => { const b = button(query ? `Search: ${query}` : 'Search', openSearch); b.classList.toggle('on', !!query); return b; })(),
+  button(SORTS[sort] || SORTS.name, nextSort), button('Surprise me', surprise));
   if (at >= 0) focus($('#filters').children[at], true);
   const games = found();
   fill($('#grid'), games, games.length ? [] : [el('p', { className: 'none', textContent: query ? `No game matches "${query}".` : filter === 'fav' ? 'No favourites yet. Press Y on a game to add it.' : 'Nothing here.' })]);
@@ -193,48 +207,94 @@ function drawLibrary() {
 function drawPc() {
   const { plan, link } = state;
   const delay = link ? Math.max(1, Math.round(link.delayMs)) : null;
-  // Full bar at 80 Mbps, enough for the best picture.
-  const lit = link ? Math.max(1, Math.min(12, Math.round((link.mbps / 80) * 12))) : 0;
+  // Full bar at 100 Mbps, more than the best picture needs.
+  const lit = link ? Math.max(1, Math.min(12, Math.round((link.mbps / 100) * 12))) : 0;
   const tile = (big, small, warn) => el('div', { className: warn ? 'warn' : '' }, el('strong', { textContent: big }), el('span', { textContent: small }));
+  $('#sign').className = state.measuring ? 'testing' : '';
   $('#sign').replaceChildren(
-    el('div', { className: 'big', textContent: state.measuring ? '··' : delay ?? '--' }),
+    el('div', { className: 'big', textContent: state.measuring ? '...' : delay ?? '--' }),
     el('div', { className: 'unit', textContent: state.measuring ? 'Testing the connection' : 'ms delay to home' }),
-    el('div', { className: 'ticks' }, ...Array.from({ length: 12 }, (_, i) => el('b', { className: i < lit ? 'on' : '' }))),
+    el('div', { className: 'ticks' }, ...Array.from({ length: 12 }, (_, i) => { const b = el('b', { className: i < lit ? 'on' : '' }); b.style.setProperty('--i', i); return b; })),
     el('p', { textContent: link ? `${Math.round(link.mbps)} Mbps measured. ${link.mbps < 25 && state.band !== 'cable' ? 'Move closer to the router for a sharper picture.' : plan.note}` : plan.note }),
     el('div', { className: 'tiles' },
       tile(`${plan.width}`, `x ${plan.height}`), tile(`${plan.fps}`, 'fps'), tile(`${plan.bitrate / 1000}`, 'Mbps used'),
       state.band === 'cable' ? tile('Cable', 'network') : tile(state.band || '--', 'GHz Wi-Fi', link?.mbps < 25), tile(link ? `${Math.round(link.jitterMs)}` : '--', 'ms jitter', link?.jitterMs > 15), tile(state.away ? 'Away' : 'Home', state.away ? 'Tailscale' : 'network')));
 
+  const screen = (name) => state.screens.find((t) => t.launchers[0].app === name);
+  const start = (t) => () => (t ? play(t.id) : send('retest'));
+  const on = state.pc === 'on';
   const items = [
-    ['test', 'Test the connection again', '', () => send('retest')],
-    ['stats', 'Show stats while playing', state.stats ? 'On' : 'Off', () => send('option', 'stats')],
-    ['sounds', 'Menu sounds', state.sounds ? 'On' : 'Off', () => send('option', 'sounds')],
-    ['location', 'Where am I', LOCATION[state.settings.location], async () => {
-      const order = Object.keys(LOCATION);
-      await send('save', { location: order[(order.indexOf(state.settings.location) + 1) % order.length] });
-    }],
-    ...FIELDS.map(([key, label]) => [key, label, state.settings[key] || 'Not set', () => { local = { type: 'keypad', key, label, value: state.settings[key] }; render(); }]),
-    ['pair', 'Pair with the PC again', '', () => send('pair')],
-    ['exit', 'Close PC Portal', '', () => { local = { type: 'exit' }; render(); }],
+    ['desktop', 'Desktop', screen('Desktop')?.running ? 'Open now' : 'Your Windows screen', start(screen('Desktop')), !screen('Desktop')],
+    ['bigpicture', 'Big Picture', screen('Steam Big Picture')?.running ? 'Open now' : "Steam's big screen mode", start(screen('Steam Big Picture')), !screen('Steam Big Picture')],
+    on ? ['power', 'Shut down PC', state.canPowerOff ? 'Play wakes it again' : 'Not set up on the PC', () => { if (state.canPowerOff) { local = { type: 'poweroff' }; render(); } }, !state.canPowerOff]
+      : ['power', 'Turn on PC', state.pc === 'asleep' ? 'It is off now' : 'Looking for it', () => send('wake'), state.pc !== 'asleep'],
+    ['test', 'Test connection', state.measuring ? 'Testing now' : 'Takes a few seconds', () => send('retest')],
   ];
-  const at = focused?.dataset.row;
-  $('#rows').replaceChildren(...items.map(([id, label, value, run]) => {
-    const b = el('button', { className: 'row-item', onclick: run }, el('span', { textContent: label }), el('strong', { textContent: value }));
+  const at = focused?.closest('#screens') ? focused.dataset.row : null;
+  $('#screens').replaceChildren(...items.map(([id, label, note, run, off]) => {
+    const picture = el('canvas', { width: 24, height: 18 });
+    Scene.icon(picture, id === 'power' && !on ? 'wake' : id);
+    const b = el('button', { className: off ? 'off' : '', onclick: run }, picture, el('strong', { textContent: label }), el('span', { textContent: note }));
     b.dataset.focus = '1';
     b.dataset.row = id;
     return b;
-  }), el('p', { id: 'version', textContent: `Version ${state.version}${state.update ? `. Update ${state.update} is ready for the next start.` : ''}` }));
-  if (at && $('#overlay').hidden) focus($(`[data-row="${at}"]`), true);
+  }));
+  if (at && $('#overlay').hidden) focus($(`#screens [data-row="${at}"]`), true);
+}
+
+function drawSettings() {
+  const flip = (name) => () => send('option', name);
+  const word = (v) => (v ? 'On' : 'Off');
+  const u = state.updates || {};
+  const groups = [
+    ['Buttons', [
+      ...ACTIONS.map(([action, label]) => [`button-${action}`, label, keyName(action), () => { local = { type: 'bind', action, label }; render(); }]),
+      ['combo', 'Menu while playing', COMBOS[state.combo], () => send('combo')],
+      ['swap', 'Swap A with B and X with Y in games', word(state.swap), flip('swap')],
+      ['buttons-reset', 'Put all buttons back', '', () => send('buttons', null)],
+    ]],
+    ['Updates', [
+      ['update', 'PC Portal', state.update ? `${state.update} ready, restart` : u.app || state.version, () => (state.update ? send('restart') : send('update', 'app'))],
+      ['engine', 'Moonlight engine', u.engine || state.engine || 'Missing', () => send('update', 'engine')],
+    ]],
+    ['Sound and picture', [
+      ['stats', 'Show stats while playing', word(state.stats), flip('stats')],
+      ['sounds', 'Menu sounds', word(state.sounds), flip('sounds')],
+      ['calm', 'Fewer animations', word(state.calm), flip('calm')],
+    ]],
+    ['Connection', [
+      ['location', 'Where am I', LOCATION[state.settings.location], async () => {
+        const order = Object.keys(LOCATION);
+        await send('save', { location: order[(order.indexOf(state.settings.location) + 1) % order.length] });
+      }],
+      ...FIELDS.map(([key, label]) => [key, label, state.settings[key] || 'Not set', () => { local = { type: 'keypad', key, label, value: state.settings[key] }; render(); }]),
+      ['pair', 'Pair with the PC again', '', () => send('pair')],
+      ['exit', 'Close PC Portal', '', () => { local = { type: 'exit' }; render(); }],
+    ]],
+  ];
+  const at = focused?.closest('#rows') ? focused.dataset.row : null;
+  const scroll = $('#rows').scrollTop;
+  $('#rows').replaceChildren(...groups.flatMap(([name, items], n) => [el('h3', { textContent: name }), ...items.map(([id, label, value, run], i) => {
+    const b = el('button', { className: 'row-item', onclick: run }, el('span', { textContent: label }), el('strong', { textContent: value }));
+    b.dataset.focus = '1';
+    b.dataset.row = id;
+    if (!n && !i) b.dataset.top = '1';
+    return b;
+  })]));
+  $('#rows').scrollTop = scroll;
+  if (at && $('#overlay').hidden) focus($(`#rows [data-row="${at}"]`), true);
 }
 
 function drawTop() {
   document.querySelectorAll('[data-tab-to]').forEach((b) => b.classList.toggle('on', b.dataset.tabTo === tab));
-  const pc = { checking: ['Looking for PC', 'asleep'], on: ['PC on', ''], asleep: ['PC asleep', 'asleep'], starting: ['PC starting', 'asleep'], waking: ['PC waking', 'asleep'], unreachable: ['PC unreachable', 'bad'], setup: ['Not set up', 'bad'] }[state.pc];
+  const pc = { checking: ['Looking for PC', 'asleep'], on: ['PC on', ''], asleep: ['PC off', 'asleep'], starting: ['PC starting', 'asleep'], waking: ['PC waking', 'asleep'], unreachable: ['PC unreachable', 'bad'], setup: ['Not set up', 'bad'] }[state.pc];
   $('#pc').className = `stat ${pc[1]}`;
   $('#pc').replaceChildren(el('i'), pc[0]);
   $('#where').replaceChildren(...(state.online === false ? ['Offline'] : state.away === null ? [] : [state.away ? 'Away' : 'Home']));
   $('#wifi').replaceChildren(...(state.wifi === null ? [] : [el('span', { className: 'bars', ariaLabel: 'Wi-Fi' },
     ...[1, 2, 3, 4].map((n) => { const b = el('b', { className: n <= state.wifi ? 'on' : '' }); b.style.height = `${n * 4}px`; return b; }))]));
+  document.querySelectorAll('[data-button]').forEach((k) => { k.textContent = keyName(k.dataset.button); });
+  document.body.classList.toggle('calm', !!state.calm);
   const bat = state.battery;
   if (bat) {
     const level = el('b');
@@ -255,6 +315,10 @@ function go(to) {
   tab = to;
   document.body.dataset.tab = to;
   for (const t of TABS) $(`#page-${t}`).hidden = t !== to;
+  const page = $(`#page-${to}`);
+  page.classList.remove('enter');
+  void page.offsetWidth; // restarts the animation
+  page.classList.add('enter');
   focused = null;
   sound('move');
   render();
@@ -263,17 +327,13 @@ function go(to) {
 function start(id, replace) {
   local = null;
   sound('open');
-  if (tab === 'play') {
-    document.body.classList.add('dive');
-    setTimeout(() => document.body.classList.remove('dive'), 450);
-  }
-  setTimeout(() => send('play', { id, replace }), tab === 'play' ? 380 : 0);
+  send('play', { id, replace });
   render();
 }
 
 function play(id) {
   const g = current();
-  if (state.missing) return go('pc');
+  if (state.missing) return go('settings');
   if (state.paired === false) return send('pair');
   if (id === undefined && !g.launcherChosen) { local = { type: 'launcher' }; return render(); }
   const target = id ?? g.id;
@@ -289,20 +349,8 @@ const button = (label, run, first) => {
   if (first) b.dataset.first = '1';
   return b;
 };
-// Two portals and what is happening between them.
-const link = (title, text, open, ...more) => {
-  const side = (cls, shut, image) => {
-    const scene = el('div', { className: 'scene on' });
-    scene.style.backgroundImage = image;
-    return el('div', { className: `portal ${cls}${shut ? ' shut' : ''}` }, el('div', { className: 'glow' }), el('div', { className: 'view' }, scene), el('div', { className: 'rim' }));
-  };
-  const g = current();
-  const image = g.hero || g.art ? `url("${g.hero || g.art}")` : blank(g.title);
-  return [side('pc', !open, image), el('p', { className: 'label pc', textContent: 'Your PC' }),
-    el('div', { className: `beam${open ? '' : ' off'}` }, el('i')),
-    side('deck', false, open ? image : 'none'), el('p', { className: 'label deck', textContent: 'This Deck' }),
-    el('div', { className: 'words' }, h2(title), p(text)), ...more];
-};
+// The scene shows what is happening; these are the words under it.
+const link = (title, text, ...more) => [el('div', { className: 'words' }, h2(title), p(text)), ...more];
 const row = (...b) => el('div', { className: 'row' }, ...b);
 const h2 = (t) => el('h2', { textContent: t });
 const p = (t, className = '') => el('p', { textContent: t, className });
@@ -310,12 +358,16 @@ const p = (t, className = '') => el('p', { textContent: t, className });
 // What the overlay shows: [key, children]. The key changes when focus should reset.
 function overlayContent() {
   const b = state.busy;
-  // No animation here: this window stays open behind the stream and should not use the GPU.
-  if (b?.kind === 'streaming') return ['streaming', [h2(`Playing ${b.name}`), p('Press ☰ and ⧉ together for the menu.')]];
   const cancel = () => row(button('Cancel', () => send('cancel'), true));
-  if (b?.kind === 'waking') return ['waking', link('Waking your PC', `${b.seconds} ${b.seconds === 1 ? 'second' : 'seconds'} so far. ${b.name} starts as soon as it answers.`, false, cancel()), 'link'];
-  if (b?.kind === 'stopping') return ['stopping', link('Closing the game on your PC', 'One moment.', true), 'link'];
-  if (b) return ['busy', link(`Opening ${b.name}`, state.measuring ? 'Checking how fast the connection is.' : 'Linking your PC to this Deck.', true, cancel()), 'link'];
+  if (b?.kind === 'streaming' && b.connected) return ['streaming', [el('div', { className: 'words playing' }, h2(`Playing ${b.title || b.name}`), p(`Press ${COMBOS[state.combo]} together for the menu.`))], 'link'];
+  if (b?.kind === 'streaming') return ['opening', link(`Opening ${b.title || b.name}`, b.step || 'Linking your PC to this Deck.'), 'link'];
+  if (b?.kind === 'waking') return ['waking', link('Waking your PC', `${b.seconds} ${b.seconds === 1 ? 'second' : 'seconds'} so far.${b.name ? ` ${b.name} starts as soon as it answers.` : ''}`, cancel()), 'link'];
+  if (b?.kind === 'stopping') return ['stopping', link('Closing the game on your PC', 'One moment.'), 'link'];
+  if (b?.kind === 'poweroff') return ['poweroff', link('Shutting down your PC', 'Good night, PC.'), 'link'];
+  if (b) return ['busy', link(`Opening ${b.title || b.name}`, state.measuring ? 'Checking how fast the connection is.' : 'Looking for your PC.', cancel()), 'link'];
+  if (local?.type === 'poweroff') return ['poweroff-ask', [h2('Shut down your PC?'), p(state.runningId ? 'The game that is open there closes too. Save first.' : 'Programs with unsaved work can stop it.'),
+    row(button('Leave it on', closeLocal, true), button('Shut down', () => { closeLocal(); send('powerOff'); }))]];
+  if (local?.type === 'bind') return ['bind', [h2(local.label), p(`Now on ${keyName(local.action)}. Press the button you want instead.`), p('The two buttons trade places. Wait 6 seconds to leave it as it is.')]];
   if (local?.type === 'exit') return ['exit', [h2('Close PC Portal?'), p(state.runningId ? 'Your game keeps running on the PC.' : state.away ? 'Tailscale goes back to how it was.' : 'See you next time.'),
     row(button('Stay', closeLocal, true), button('Close', () => send('exit')))]];
   if (local?.type === 'keypad') return keypad();
@@ -343,7 +395,7 @@ function overlayContent() {
     row(button('Try again', () => send('reconnect'), true), button('Not now', () => send('cancel')))]];
   if (state.pairing) return ['pairing', [h2('Pair with your PC'), p('In Sunshine on the PC, open the PIN page and type:'),
     el('div', { className: 'pin' }, ...[...state.pairing.pin].map((d) => el('span', { textContent: d }))),
-    p('Moonlight shows the same PIN. Press OK there when it says pairing is done.')]];
+    p('This page closes by itself when the PC accepts it.')]];
   if (state.paired === false && !state.dismissedPair) return ['unpaired', [h2('Pair with your PC'), p('This only happens once. Have the Sunshine page open on your PC or phone.'),
     row(button('Show PIN', () => send('pair'), true), button('Later', () => { dismissedPair = true; render(); }))]];
   return null;
@@ -407,12 +459,15 @@ function drawOverlay() {
 let lastMarkup = '';
 
 function drawHints() {
-  const hint = (k, t) => el('span', {}, el('span', { className: 'key', textContent: k }), t);
+  const shown = (k) => k.split(' ').map((n) => keyName({ L2: 'lt', R2: 'rt' }[n] || n.toLowerCase())).join(' ');
+  const hint = (k, t) => el('span', {}, el('span', { className: 'key', textContent: shown(k) }), t);
   const g = current();
   let hints;
-  if (state.busy?.kind === 'streaming' || state.pairing) hints = [];
+  if (state.busy?.kind === 'streaming' && !state.busy.connected) hints = [hint('B', 'Cancel')];
+  else if (state.external || state.pairing || local?.type === 'bind') hints = [];
   else if (!$('#overlay').hidden) hints = [hint('A', 'Select'), hint('B', 'Back'), ...(['keypad', 'search'].includes(local?.type) ? [hint('X', 'Delete')] : [])];
-  else if (tab === 'pc') hints = [hint('A', 'Change'), hint('Y', 'Test again'), hint('B', 'Back')];
+  else if (tab === 'pc') hints = [hint('A', 'Select'), hint('Y', 'Test again'), hint('B', 'Back')];
+  else if (tab === 'settings') hints = [hint('A', 'Change'), hint('B', 'Back')];
   else if (tab === 'library') hints = [hint('A', 'Play'), hint('X', 'Search'), hint('Y', g.favourite ? 'Remove favourite' : 'Favourite'), hint('L2 R2', 'Skip'), hint('B', 'Back')];
   else hints = [hint('A', 'Select'), ...(g.running ? [hint('X', 'Close game')] : g.launchers.length > 1 ? [hint('X', 'Launcher')] : []), hint('Y', g.favourite ? 'Remove favourite' : 'Favourite'), hint('L2 R2', 'Picture'), hint('B', 'Exit')];
   $('#hints').replaceChildren(...hints);
@@ -421,7 +476,7 @@ function drawHints() {
 function render() {
   if (!state) return;
   if (!picked || !state.games.some((g) => g.title === selected)) selected = state.games[0].title;
-  if (state.missing && !askedSetup) { askedSetup = true; return go('pc'); }
+  if (state.missing && !askedSetup) { askedSetup = true; return go('settings'); }
   // A session that starts or is found running becomes the selection, so the big button says Resume.
   const running = state.games.find((g) => g.running);
   if (state.runningId !== lastRunning && (!state.runningId || running)) {
@@ -429,17 +484,35 @@ function render() {
     if (running) { selected = running.title; $('#shelf').scrollLeft = 0; }
   }
   drawTop();
-  if (tab === 'play') { drawShelf(); drawModes(); } else if (tab === 'library') drawLibrary(); else drawPc();
+  if (tab === 'play') { drawShelf(); drawModes(); } else if (tab === 'library') drawLibrary(); else if (tab === 'pc') drawPc(); else drawSettings();
   drawPlay();
   drawOverlay();
+  drawScene();
   ensureFocus();
   drawHints();
 }
 
+// The picture behind everything follows what the app is doing.
+function drawScene() {
+  const b = state.busy;
+  const g = current();
+  document.body.classList.toggle('busy', !!b);
+  if (b) {
+    const kind = { waking: 'wake', stopping: 'close', poweroff: 'off' }[b.kind] || (b.connected ? 'arrive' : 'connect');
+    Scene.show({ kind, progress: b.progress ?? (state.measuring ? 0.2 : 0.1) });
+    if (kind !== 'arrive') restAt = 0;
+    else restAt ||= performance.now() + 2500; // then the GPU belongs to the game
+  } else {
+    restAt = 0;
+    Scene.show({ kind: 'room', image: g.hero || g.art, pcSide: g.running, blank: tab !== 'play', open: ['asleep', 'unreachable', 'setup'].includes(state.pc) ? 0 : 1 });
+  }
+}
+let restAt = 0;
+
 // ---- input ----
 
 function back() {
-  if (state.busy) { if (state.busy.kind !== 'streaming') send('cancel'); return; }
+  if (state.busy) { send(state.busy.kind === 'streaming' ? 'cancelStream' : 'cancel'); return; }
   sound('back');
   if (local) return closeLocal();
   if (state.error) return send('dismiss');
@@ -452,18 +525,20 @@ function back() {
 }
 
 function cycleMode(step) {
-  const modes = ['quality', 'balanced', 'performance'];
-  send('mode', modes[Math.max(0, Math.min(2, modes.indexOf(state.mode) + step))]);
+  // From fast up to auto, the trigger on the right asks for more.
+  send('mode', MODES[Math.max(0, Math.min(MODES.length - 1, MODES.indexOf(state.mode) - step))]);
 }
 
 function act(action) {
-  if (!state || state.external) return; // the buttons belong to Moonlight
+  if (!state) return;
+  const opening = state.busy?.kind === 'streaming' && !state.busy.connected;
+  if (state.external && !(opening && action === 'b')) return; // the buttons belong to the game
   const open = !$('#overlay').hidden;
   if (action === 'up') move(0, -1);
   else if (action === 'down') move(0, 1);
   else if (action === 'left') move(-1, 0);
   else if (action === 'right') move(1, 0);
-  else if (action === 'a') { ensureFocus(); focused?.click(); }
+  else if (action === 'a') { ensureFocus(); const b = focused; b?.classList.add('hit'); setTimeout(() => b?.classList.remove('hit'), 90); b?.click(); }
   else if (action === 'b') back();
   else if (action === 'x') {
     if (local?.type === 'keypad') { local.value = local.value.slice(0, -1); render(); }
@@ -474,7 +549,7 @@ function act(action) {
     else if (tab === 'play' && current().launchers.length > 1) { local = { type: 'launcher' }; render(); }
   } else if (open) return;
   else if (action === 'y') { if (tab === 'pc') send('retest'); else send('favourite', current().title); }
-  else if (action === 'lb' || action === 'rb') go(TABS[Math.max(0, Math.min(2, TABS.indexOf(tab) + (action === 'rb' ? 1 : -1)))]);
+  else if (action === 'lb' || action === 'rb') go(TABS[Math.max(0, Math.min(TABS.length - 1, TABS.indexOf(tab) + (action === 'rb' ? 1 : -1)))]);
   else if (action === 'lt' || action === 'rt') {
     const step = action === 'rt' ? 1 : -1;
     if (tab === 'play') cycleMode(step);
@@ -482,10 +557,10 @@ function act(action) {
       const all = [...document.querySelectorAll('#grid .capsule')];
       if (all.length) focus(all[Math.max(0, Math.min(all.length - 1, all.indexOf(focused) + step * 14))]);
     }
-  } else if (action === 'start') go(tab === 'pc' ? 'play' : 'pc');
+  } else if (action === 'start') go(tab === 'settings' ? 'play' : 'settings');
 }
 
-const PAD = { 0: 'a', 1: 'b', 2: 'x', 3: 'y', 4: 'lb', 5: 'rb', 6: 'lt', 7: 'rt', 9: 'start', 12: 'up', 13: 'down', 14: 'left', 15: 'right' };
+const DPAD = { 12: 'up', 13: 'down', 14: 'left', 15: 'right' };
 const REPEATS = new Set(['up', 'down', 'left', 'right']);
 const held = new Map(); // action -> time of next repeat
 let armed = true; // false until every button is let go after Moonlight had them
@@ -493,20 +568,33 @@ let armed = true; // false until every button is let go after Moonlight had them
 let lastInput = 0;
 function poll() {
   const down = new Set();
-  for (const pad of navigator.getGamepads()) {
-    if (!pad) continue;
-    pad.buttons.forEach((b, i) => { if (b.pressed && PAD[i]) down.add(PAD[i]); });
-    const [x = 0, y = 0] = pad.axes;
+  const pad = { ...DPAD, ...Object.fromEntries(Object.entries(state?.buttons || {}).map(([action, index]) => [index, action])) };
+  let raw = null;
+  for (const device of navigator.getGamepads()) {
+    if (!device) continue;
+    device.buttons.forEach((b, i) => { if (!b.pressed) return; if (BUTTONS[i]) raw = i; if (pad[i]) down.add(pad[i]); });
+    const [x = 0, y = 0] = device.axes;
     if (x < -0.6) down.add('left');
     if (x > 0.6) down.add('right');
     if (y < -0.6) down.add('up');
     if (y > 0.6) down.add('down');
   }
-  if (state?.external) armed = false;
-  else if (!down.size) armed = true;
+  const opening = state?.busy?.kind === 'streaming' && !state.busy.connected;
+  if (state?.external && !opening) armed = false;
+  else if (!down.size && raw === null) armed = true;
   const now = performance.now();
+  if (local?.type === 'bind') {
+    local.until ||= now + 6000;
+    if (raw === null) local.ready = true; // the press that opened this is over
+    else if (local.ready) { send('buttons', { action: local.action, index: raw }); armed = false; closeLocal(); }
+    if (local && now > local.until) closeLocal();
+    lastInput = now;
+    return;
+  }
   if (down.size) lastInput = now;
-  document.body.classList.toggle('idle', now - lastInput > 20000); // rest the glow to save battery
+  const idle = now - lastInput > 20000 && !state?.busy; // rest the scene to save battery
+  document.body.classList.toggle('idle', idle);
+  Scene.run(!idle && !document.hidden && !state?.calm && (state?.busy ? !restAt || now < restAt : tab === 'play'));
   for (const action of held.keys()) if (!down.has(action)) held.delete(action);
   for (const action of down) {
     const next = held.get(action);
@@ -545,6 +633,7 @@ document.querySelectorAll('[data-tab-to]').forEach((b) => { b.onclick = () => go
 document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => send('mode', b.dataset.mode); });
 $('#play').dataset.first = '1';
 
+Scene.attach($('#scene'));
 const clock = () => { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }); };
 clock();
 setInterval(clock, 5000);

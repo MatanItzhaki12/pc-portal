@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watches the controllers for the menu combo (Start+Select) while a stream runs.
+"""Watches the controllers for the menu combo while a stream runs: pad.py [start+select | l3+r3 | select+r1]
 
 stdout, one word per line: open, then up down left right a b, and close when the combo is pressed again.
 stdin, one word per line: free (give the controller back), quit, stats, mouse (press Moonlight's own combos).
@@ -15,7 +15,8 @@ import time
 
 EVENT = struct.Struct("llHHi")
 SYN, KEY, ABS = 0, 1, 3
-A, B, X, L1, R1, SELECT, START = 304, 305, 307, 310, 311, 314, 315
+A, B, X, L1, R1, SELECT, START, L3, R3 = 304, 305, 307, 310, 311, 314, 315, 317, 318
+COMBOS = {"start+select": {START, SELECT}, "l3+r3": {L3, R3}, "select+r1": {SELECT, R1}}
 EVIOCGRAB = 0x40044590
 STICKS = {0: ("left", "right"), 1: ("up", "down"), 16: ("left", "right"), 17: ("up", "down")}
 NAMES = {A: "a", B: "b"}
@@ -23,6 +24,8 @@ NAMES = {A: "a", B: "b"}
 
 class Menu:
     """What the events mean. No devices here, so it can be tested. feed() returns a word to print, or None."""
+
+    combo = COMBOS["start+select"]
 
     def __init__(self):
         self.held = set()
@@ -32,7 +35,7 @@ class Menu:
     def feed(self, kind, code, value, span=32767):
         if kind == KEY:
             (self.held.add if value else self.held.discard)(code)
-            if value == 1 and code in (START, SELECT) and self.held == {START, SELECT}:
+            if value == 1 and code in self.combo and self.held == self.combo:
                 self.open = not self.open
                 return "open" if self.open else "close"
             if value == 1 and self.open:
@@ -163,6 +166,7 @@ def main():
 
 
 if __name__ == "__main__":
+    Menu.combo = COMBOS.get(sys.argv[1] if len(sys.argv) > 1 else "", Menu.combo)
     try:
         main()
     except (BrokenPipeError, KeyboardInterrupt):

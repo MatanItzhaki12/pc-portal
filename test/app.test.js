@@ -57,7 +57,17 @@ test('plan: unsteady links get more headroom, measurement failure is safe, docke
   assert.equal(plan('balanced', null).codec, 'auto');
   assert.equal(plan('balanced', { mbps: NaN }).bitrate, plan('balanced', null).bitrate);
   assert.equal(plan('quality', { delayMs: 2, jitterMs: 0, mbps: 500 }, false, { width: 1920, height: 1080 }).width, 1920);
-  assert.equal(plan('nonsense', null).mode, 'balanced');
+  assert.equal(plan('nonsense', null).mode, 'auto');
+});
+
+test('plan: auto takes the most the link can carry and never less than quality', () => {
+  for (const mbps of [4, 10, 30, 60, 90, 400]) {
+    const link = { delayMs: 4, jitterMs: 1, mbps };
+    const auto = plan('auto', link).bitrate;
+    assert.ok(auto >= plan('quality', link).bitrate, `${mbps}`);
+    assert.ok(auto <= Math.max(2000, mbps * 1000 * 0.76), `${mbps}`);
+  }
+  assert.equal(plan('auto', { delayMs: 4, jitterMs: 1, mbps: 400 }).bitrate, 80000);
 });
 
 // ---- the game list ----
@@ -68,7 +78,7 @@ test('launchers of one game share a tile, which remembers the last one used', as
     p.lib.apps = [{ id: 1, name: 'Desktop', art: null }, { id: 5, name: 'Big Game (One)', art: 'a' }, { id: 6, name: 'Big Game (Two)', art: 'b' }];
     p.lib.meta = { 'Big Game (One)': { title: 'Big Game', variant: 'One' }, 'Big Game (Two)': { title: 'Big Game', variant: 'Two' } };
     const tile = () => p.view().games.find((g) => g.title === 'Big Game');
-    assert.equal(p.view().games.length, 2);
+    assert.deepEqual([p.view().games.length, p.view().screens.map((g) => g.title)], [1, ['Desktop']]);
     assert.deepEqual(tile().launchers.map((l) => l.name), ['One', 'Two']);
     assert.equal(tile().launcherChosen, false);
     p.lib.launcher['Big Game'] = 'Big Game (Two)';
@@ -87,7 +97,7 @@ test('playing another game closes the running one only when asked to', async () 
     await p.start();
     w.set({ currentGame: 2 });
     await p.play(3, true);
-    const verbs = w.calls('flatpak').map((c) => c.find((x) => ['quit', 'stream', 'list'].includes(x))).filter((v) => v && v !== 'list');
+    const verbs = w.calls('pc-portal-engine').map((c) => c.find((x) => ['quit', 'stream', 'list'].includes(x))).filter((v) => v && v !== 'list');
     assert.deepEqual(verbs.slice(0, 2), ['quit', 'stream']);
   } finally { await done(); }
 });
@@ -122,10 +132,10 @@ test('home: Tailscale untouched, games listed, link measured, stream and remembe
   let v = t.p.view();
   assert.equal(v.away, false);
   assert.equal(v.pc, 'on');
-  assert.equal(v.games.length, 3);
+  assert.deepEqual([v.games.map((g) => g.title), v.screens.map((g) => g.title)], [['Hollow Lantern'], ['Desktop', 'Steam Big Picture']]);
   assert.ok(v.link.mbps > 0);
   await t.p.play(3);
-  const stream = t.w.calls('flatpak').find((c) => c[2] === 'stream');
+  const stream = t.w.calls('pc-portal-engine').find((c) => c[0] === 'stream');
   assert.deepEqual(stream.slice(-3), ['--', '127.0.0.1', 'Hollow Lantern']);
   assert.ok(stream.includes('--bitrate') && stream.includes('1280x800'));
   v = t.p.view();
@@ -253,7 +263,7 @@ test('PC off at home: broadcast wake, wait, then stream', async () => {
   assert.ok(t.w.packets >= 1);
   assert.equal(t.w.wakes, 0);
   assert.ok(t.views.some((v) => v.busy?.kind === 'waking'));
-  assert.equal(t.w.calls('flatpak').find((c) => c[2] === 'stream').at(-1), 'Desktop');
+  assert.equal(t.w.calls('pc-portal-engine').find((c) => c[0] === 'stream').at(-1), 'Desktop');
   assert.equal(t.p.view().error, null);
   await t.done();
 });
@@ -264,7 +274,7 @@ test('PC off while away: the NAS helper wakes it', async () => {
   await t.p.play(0);
   assert.ok(t.w.wakes >= 1);
   assert.equal(t.w.packets, 0);
-  assert.ok(t.w.calls('flatpak').some((c) => c[2] === 'stream'));
+  assert.ok(t.w.calls('pc-portal-engine').some((c) => c[0] === 'stream'));
   await t.done();
 });
 
@@ -275,7 +285,7 @@ test('PC never answers: clear error, no stream', async () => {
   const v = t.p.view();
   assert.equal(v.error.title, 'The PC did not wake up');
   assert.equal(v.busy, null);
-  assert.ok(!t.w.calls('flatpak').some((c) => c[2] === 'stream'));
+  assert.ok(!t.w.calls('pc-portal-engine').some((c) => c[0] === 'stream'));
   await t.done();
 });
 
@@ -311,7 +321,7 @@ test('menu over the stream: new picture reconnects, close game ends it on the PC
   t.p.o.leaveTimeout = 50; // nobody presses the quit combo here, so the fallback ends Moonlight
   t.p.o.menu = (onAction) => { act = onAction; return { send: (m) => sent.push(m), stop: () => stopped++ }; };
   await t.p.start();
-  const streams = () => t.w.calls('flatpak').filter((c) => c[2] === 'stream');
+  const streams = () => t.w.calls('pc-portal-engine').filter((c) => c[0] === 'stream');
   const playing = t.p.play(3);
   await until(() => streams().length === 1);
   act({ action: 'ready' });
@@ -327,15 +337,15 @@ test('menu over the stream: new picture reconnects, close game ends it on the PC
   await playing;
   assert.equal(stopped, 1);
   assert.equal(t.p.view().error, null);
-  assert.ok(t.w.calls('flatpak').some((c) => c[2] === 'quit'));
+  assert.ok(t.w.calls('pc-portal-engine').some((c) => c[0] === 'quit'));
   await t.done();
 });
 
 test('Moonlight not installed', async () => {
   const t = await setup({ home: true });
-  t.p.o.flatpak = '/nonexistent/flatpak';
+  t.p.o.engine = '/nonexistent/engine';
   await t.p.start();
-  assert.equal(t.p.view().error.title, 'Moonlight is missing');
+  assert.equal(t.p.view().error.title, 'The streaming part is missing');
   await t.done();
 });
 
@@ -344,19 +354,19 @@ test('first run: not paired, PIN shown and passed to Moonlight, then games appea
   await t.p.start();
   assert.equal(t.p.view().paired, false);
   await t.p.pair();
-  const call = t.w.calls('flatpak').find((c) => c[2] === 'pair');
+  const call = t.w.calls('pc-portal-engine').find((c) => c[0] === 'pair');
   const pin = t.views.find((v) => v.pairing).pairing.pin;
   assert.match(pin, /^\d{4}$/);
   assert.deepEqual(call.slice(-2), ['--pin', pin]);
   assert.equal(t.p.view().paired, true);
-  assert.equal(t.p.view().games.length, 3);
+  assert.equal(t.p.view().games.length, 1);
   await t.done();
 });
 
 test('running session: resume first, stop game quits it', async () => {
-  const t = await setup({ home: true }, (w) => w.set({ currentGame: 2 }));
+  const t = await setup({ home: true }, (w) => w.set({ currentGame: 3 }));
   await t.p.start();
-  assert.deepEqual([t.p.view().games[0].id, t.p.view().games[0].running], [2, true]);
+  assert.deepEqual([t.p.view().games[0].id, t.p.view().games[0].running], [3, true]);
   await t.p.stopGame();
   assert.equal(t.p.view().runningId, 0);
   await t.done();
@@ -387,7 +397,7 @@ test('nothing set up: no errors, nothing contacted, and saving keeps routerMac',
   await t.p.pair();
   const v = t.p.view();
   assert.deepEqual([v.missing, v.pc, v.error, v.settings.pcHost], [true, 'setup', null, '']);
-  assert.deepEqual([t.w.calls('flatpak'), t.w.calls('tailscale'), t.w.wakes + t.w.packets], [[], [], 0]);
+  assert.deepEqual([t.w.calls('pc-portal-engine'), t.w.calls('tailscale'), t.w.wakes + t.w.packets], [[], [], 0]);
   t.p.saveSettings({ pcHost: '127.0.0.1' });
   t.p.saveSettings({ pcMac: '02:00:00:00:00:10', nasHome: '127.0.0.1', nasAway: '127.0.0.1' });
   await t.p.queue;
@@ -491,4 +501,76 @@ test('wrapper: no marker, Tailscale left alone', async () => {
   assert.equal(w.state().ts, 'Running');
   assert.deepEqual(w.calls('tailscale'), []);
   w.close();
+});
+
+test('the pairing of the separate Moonlight app is taken over once', async () => {
+  const t = await setup({ home: true });
+  const old = path.join(t.w.dir, 'old.conf');
+  const text = '[General]\ncertificate="@ByteArray(C\\n)"\nkey=@ByteArray(K\\n)\n';
+  fs.writeFileSync(old, text);
+  const conf = path.join(t.w.dir, 'new/a/Moonlight.conf');
+  const make = () => new Portal({ ...t.w.options, oldIdentity: old, moonlightConf: conf });
+  make();
+  assert.equal(fs.readFileSync(conf, 'utf8'), text);
+  assert.equal(fs.statSync(conf).mode & 0o777, 0o600);
+  fs.writeFileSync(conf, 'mine');
+  make();
+  assert.equal(fs.readFileSync(conf, 'utf8'), 'mine');
+  await t.done();
+});
+
+test('the engine steps move the picture forward, never back, and end connected', async () => {
+  const t = await setup({ home: true });
+  await t.p.start();
+  await t.p.play(3);
+  const steps = t.views.filter((v) => v.busy?.kind === 'streaming').map((v) => v.busy);
+  const progress = steps.map((b) => b.progress);
+  assert.deepEqual(progress, [...progress].sort((a, b) => a - b));
+  assert.ok(steps.some((b) => b.step === 'Agreeing on the picture.'));
+  assert.deepEqual([steps.at(-1).progress, steps.at(-1).connected], [1, true]);
+  await t.done();
+});
+
+test('buttons: two actions trade places, nonsense is ignored, null puts all back', async () => {
+  const { p, done } = await setup();
+  p.button({ action: 'a', index: 1 });
+  assert.deepEqual([p.view().buttons.a, p.view().buttons.b], [1, 0]);
+  for (const bad of [{ action: 'up', index: 2 }, { action: 'a', index: 12 }, { action: 'a', index: 'x' }, { action: '__proto__', index: 2 }]) p.button(bad);
+  assert.deepEqual([p.view().buttons.a, p.view().buttons.b], [1, 0]);
+  assert.equal(new Set(Object.values(p.view().buttons)).size, 9);
+  p.button(null);
+  assert.deepEqual([p.view().buttons.a, p.view().buttons.b], [0, 1]);
+  await done();
+});
+
+test('wrapper: 75 starts the app again, anything else ends it', async () => {
+  const w = await world({ home: true });
+  const code = await wrapper(w, `echo x >> "${w.dir}/starts"; [ "$(wc -l < "${w.dir}/starts")" = 1 ] && exit 75; exit 0`);
+  assert.equal(fs.readFileSync(path.join(w.dir, 'starts'), 'utf8'), 'x\nx\n');
+  assert.equal(code, 0);
+  w.close();
+});
+
+test('a low battery is said once per stream, and not while charging', async () => {
+  const { p, done } = await setup();
+  const sent = [];
+  p.menu = { send: (m) => m.hint && sent.push(m.text), stop() {} };
+  for (const battery of [{ percent: 40, charging: false }, { percent: 15, charging: true }, { percent: 15, charging: false }, { percent: 14, charging: false }]) {
+    p.state.battery = battery;
+    p.warnBattery();
+  }
+  assert.deepEqual(sent, ['Battery at 15%']);
+  p.menu = null;
+  await done();
+});
+
+test('cancel while connecting: no error, and it does not count as played', async () => {
+  const t = await setup({ home: true }, (w) => w.set({ stepSeconds: 0.5 }));
+  await t.p.start();
+  const playing = t.p.play(3);
+  await until(() => t.p.state.busy?.kind === 'streaming' && t.p.moonlight);
+  t.p.cancelStream();
+  await playing;
+  assert.deepEqual([t.p.view().error, t.p.view().busy, t.p.lib.lastPlayed['Hollow Lantern']], [null, null, undefined]);
+  await t.done();
 });

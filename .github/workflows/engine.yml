@@ -1,0 +1,60 @@
+name: Engine
+
+# Builds the streaming part from Moonlight's newest release, tries it, and offers it to the Decks.
+# Does nothing when that release was already built with the files in engine/ as they are now.
+on:
+  push:
+    branches: [main]
+    paths: ['engine/**', '.github/workflows/engine.yml']
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: engine
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Which version
+        id: v
+        run: |
+          tag=$(gh api repos/moonlight-stream/moonlight-qt/releases/latest --jq .tag_name)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          build="${tag#v}-$(cat engine/* | sha256sum | cut -c1-8)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          if gh release view "engine-$build" >/dev/null 2>&1; then echo "new=" >> "$GITHUB_OUTPUT"; else echo "new=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Build
+        if: steps.v.outputs.new
+        run: |
+          git clone -q --depth 1 --branch "${{ steps.v.outputs.tag }}" --recurse-submodules --shallow-submodules https://github.com/moonlight-stream/moonlight-qt.git src
+          mkdir out
+          docker run --rm -e BUILD="${{ steps.v.outputs.build }}" -v "$PWD/src:/src:ro" -v "$PWD/engine:/engine:ro" -v "$PWD/out:/out" debian:trixie bash /engine/build.sh
+      - name: Try it
+        if: steps.v.outputs.new
+        run: |
+          docker run --rm -v "$PWD/out:/out:ro" -v "$PWD/engine:/engine:ro" debian:trixie bash /engine/try.sh
+      - name: Publish
+        if: steps.v.outputs.new
+        run: |
+          build="${{ steps.v.outputs.build }}"
+          file="pc-portal-engine-$build.tar.gz"
+          tar --owner=0 --group=0 --mode=u+rwX,go+rX,go-w -czf "$file" -C out engine
+          gh release create "engine-$build" "$file" --target "$GITHUB_SHA" --latest=false --title "Engine $build" \
+            --notes "The streaming part of PC Portal: Moonlight ${{ steps.v.outputs.tag }} (GPL-3.0) with the changes in engine/. Source: https://github.com/moonlight-stream/moonlight-qt/tree/${{ steps.v.outputs.tag }}"
+          printf '{"version": "%s", "url": "https://github.com/%s/releases/download/engine-%s/%s", "sha256": "%s"}\n' \
+            "$build" "$GITHUB_REPOSITORY" "$build" "$file" "$(sha256sum "$file" | cut -d' ' -f1)" > engine.json
+          export GIT_INDEX_FILE="$RUNNER_TEMP/engine-index"
+          git update-index --add --cacheinfo "100644,$(git hash-object -w engine.json),engine.json"
+          commit=$(git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit-tree "$(git write-tree)" -m "engine $build")
+          git push --force origin "$commit:refs/heads/engine"

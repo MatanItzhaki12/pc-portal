@@ -10,6 +10,7 @@ const { Portal } = require('./core');
 let win;
 let portal;
 let quitting = false;
+let again = false; // pc-portal.sh starts the app anew when it ends with 75
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else app.whenReady().then(start);
@@ -54,14 +55,21 @@ function start() {
     favourite: (title) => portal.favourite(String(title)),
     option: (name) => portal.option(name),
     stopGame: () => { portal.stopGame(); },
+    buttons: (change) => portal.button(change),
+    combo: () => portal.nextCombo(),
+    wake: () => { portal.turnOn(); },
+    powerOff: () => { portal.powerOff(); },
     mode: (m) => portal.setMode(m),
     retest: () => { portal.retest(); },
     reconnect: () => { portal.connect(); },
     pair: () => { portal.pair(); },
     cancel: () => portal.cancel(),
+    cancelStream: () => { portal.cancelStream(); },
     dismiss: () => portal.dismiss(),
     tryAgain: () => { portal.tryAgain(); },
     save: (s) => portal.saveSettings(s || {}),
+    update: (what) => { portal.update(what); },
+    restart: () => { again = true; app.quit(); },
     exit: () => app.quit(),
   };
   ipcMain.handle('do', (e, name, arg) => (Object.hasOwn(actions, name) ? actions[name](arg) : null));
@@ -74,8 +82,8 @@ function start() {
   });
 }
 
-function startMenu(onAction) {
-  const child = spawn(process.execPath, ['--menu', '--no-sandbox', '--ozone-platform=x11'], { env: { ...process.env, DISPLAY: ':0' }, stdio: ['pipe', 'pipe', 'inherit'] });
+function startMenu(onAction, combo) {
+  const child = spawn(process.execPath, ['--menu', '--no-sandbox', '--ozone-platform=x11'], { env: { ...process.env, DISPLAY: ':0', PCP_COMBO: combo }, stdio: ['pipe', 'pipe', 'inherit'] });
   child.on('error', () => {}); // no menu, but the stream works
   child.stdin.on('error', () => {});
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
@@ -89,7 +97,7 @@ app.on('will-quit', (e) => {
   if (quitting || !portal) return;
   e.preventDefault();
   quitting = true;
-  portal.shutdown().finally(() => app.exit(0));
+  portal.shutdown().finally(() => app.exit(again ? 75 : 0));
 });
 app.on('window-all-closed', () => app.quit());
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => app.quit());

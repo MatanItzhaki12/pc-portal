@@ -31,9 +31,9 @@ const { world } = require('./world');
     // The wrapper clears LD_LIBRARY_PATH; this machine lacks GTK, so put it back for the test only.
     fs.writeFileSync(path.join(w.dir, 'app.sh'), `#!/bin/bash\necho $$ > "${w.dir}/pid"\nLD_LIBRARY_PATH="${root}/dev/root/usr/lib/x86_64-linux-gnu" exec "${root}/build/pc-portal/pc-portal" "$@"\n`, { mode: 0o755 });
     const closed = new Promise((r) => child.on('close', r));
-    for (let i = 0; i < 300 && !w.calls('flatpak').length; i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 300 && !w.calls('pc-portal-engine').length; i++) await new Promise((r) => setTimeout(r, 100));
     assert.equal(w.state().ts, 'Running', 'packaged app started and brought Tailscale up');
-    assert.ok(w.calls('flatpak').length, 'packaged app asked Moonlight for the games');
+    assert.ok(w.calls('pc-portal-engine').length, 'packaged app asked Moonlight for the games');
     if (signal === 'SIGTERM') child.kill('SIGTERM');
     else process.kill(Number(fs.readFileSync(path.join(w.dir, 'pid'))), 'SIGKILL');
     await closed;

@@ -49,7 +49,7 @@ jobs:
     concurrency:
       group: release
     env:
-      VERSION: 1.0.${{ github.run_number }}
+      VERSION: 1.1.${{ github.run_number }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7

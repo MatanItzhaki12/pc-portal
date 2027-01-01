@@ -28,6 +28,9 @@ HASH = re.compile(r"[0-9a-f]{64}")
 MANIFEST = {"version": VERSION, "file": re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*"), "sha256": HASH,
             "electron": VERSION, "electron_sha256": HASH}
 
+ENGINE = {"version": re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}-[0-9a-f]{8}"), "sha256": HASH,
+          "url": re.compile(r"(https://github\.com/MatanItzhaki12/pc-portal/releases/download/|file://)[A-Za-z0-9._/-]+")}
+
 
 class Rejected(Exception):
     pass
@@ -86,6 +89,77 @@ def unpack_app(data, dest):
                 path.chmod(0o755 if m.name == "pc-portal.sh" else 0o644)
 
 
+def fetch_engine(remote):
+    """What the `engine` branch offers: {version, url, sha256}. None without a network."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    with tempfile.TemporaryDirectory() as tmp:
+        def git(*args):
+            return subprocess.run(["git", "-C", tmp, *args], env=env, capture_output=True, check=True, timeout=120).stdout
+
+        try:
+            git("init", "-q", "--bare")
+            git("fetch", "-q", "--depth", "1", remote, "engine")
+        except (subprocess.SubprocessError, OSError):
+            return None
+        offer = json.loads(git("cat-file", "blob", "FETCH_HEAD:engine.json"))
+    for name, pattern in ENGINE.items():
+        if not pattern.fullmatch(str(offer.get(name, ""))):
+            raise Rejected(f"bad {name} in engine.json")
+    return offer
+
+
+def unpack_engine(archive, dest):
+    """Plain files and folders below engine/ only. One bad entry rejects all."""
+    with tarfile.open(archive, mode="r:gz") as tar:
+        members = tar.getmembers()
+        for m in members:
+            inside = m.name == "engine" or m.name.startswith("engine/")
+            if not inside or ".." in m.name.split("/") or not (m.isfile() or m.isdir()):
+                raise Rejected(f"unsafe entry in the engine: {m.name!r}")
+        for m in members:
+            if m.isfile():
+                path = dest / m.name.removeprefix("engine/")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "wb") as f:
+                    shutil.copyfileobj(tar.extractfile(m), f)
+                path.chmod(0o755 if m.name == "engine/pc-portal-engine" else 0o644)
+
+
+def engine_version(folder):
+    try:
+        return (folder / "build.txt").read_text().strip()
+    except OSError:
+        return None
+
+
+def update_engine(config, remote=REMOTE):
+    """Install the newest engine. Returns what to tell the user. The old one stays until the new one starts."""
+    offer = fetch_engine(remote)
+    if not offer:
+        return "No connection to GitHub"
+    here, tmp, old = (config / n for n in ("engine", "engine.tmp", "engine.previous"))
+    if engine_version(here) == offer["version"]:
+        return "Up to date"
+    archive = config / "engine.tar.gz"
+    download(offer["url"], archive, offer["sha256"])
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        unpack_engine(archive, tmp)
+        # Without a command it prints who it is and leaves with 2. A missing library gives 127.
+        env = {**os.environ, "QT_QPA_PLATFORM": "offscreen" if (tmp / "plugins/platforms/libqoffscreen.so").exists() else "xcb"}
+        tried = subprocess.run([str(tmp / "pc-portal-engine")], capture_output=True, timeout=30, env=env, check=False)
+        if tried.returncode != 2:
+            raise Rejected(f"the new engine does not start here ({tried.returncode})")
+        shutil.rmtree(old, ignore_errors=True)
+        if here.exists():
+            here.rename(old)
+        tmp.rename(here)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        archive.unlink(missing_ok=True)
+    return f"Updated to {offer['version']}"
+
+
 def runtime(archive, dest):
     """The official Electron zip, trimmed and renamed."""
     with zipfile.ZipFile(archive) as z:
@@ -118,7 +192,7 @@ def download(url, file, expected):
             raise urllib.error.URLError("download cut short")
         if sha256(file) != expected:
             file.unlink()
-            raise Rejected("wrong hash for Electron")
+            raise Rejected("wrong hash for the download")
 
 
 def update(install, config, remote=REMOTE, electron_url=ELECTRON_URL):
@@ -165,13 +239,22 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so that temporary files are removed
     install = Path(__file__).resolve().parents[2]
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pc-portal"
+    remote = os.environ.get("PCP_UPDATE_REMOTE", REMOTE)
+    if sys.argv[1:2] == ["engine"]:  # the last line is shown in Settings
+        try:
+            print(update_engine(config, remote))
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            print("The download stopped. Try again")
+        except Exception as e:
+            print(f"Not updated: {e}")
+        return None
     with open(config / "update.lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return None
         try:
-            version = update(install, config, os.environ.get("PCP_UPDATE_REMOTE", REMOTE),
+            version = update(install, config, remote,
                              os.environ.get("PCP_ELECTRON_URL", ELECTRON_URL))
             if version:
                 print(f"version {version} is ready for the next start")

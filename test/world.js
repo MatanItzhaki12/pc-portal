@@ -1,5 +1,5 @@
 'use strict';
-// A whole fake world: tailscale, flatpak/Moonlight, gateway, PC (Sunshine) and NAS, all on 127.0.0.1.
+// A whole fake world: tailscale, streaming engine, gateway, PC (Sunshine) and NAS, all on 127.0.0.1.
 // Nothing here can reach a real network: every address and the wake target are overridden.
 const fs = require('fs');
 const os = require('os');
@@ -28,7 +28,7 @@ async function world(opts = {}) {
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
   fs.chmodSync(path.join(__dirname, 'fake.py'), 0o755);
-  for (const name of ['tailscale', 'flatpak']) fs.symlinkSync(path.join(__dirname, 'fake.py'), path.join(bin, name));
+  for (const name of ['tailscale', 'pc-portal-engine']) fs.symlinkSync(path.join(__dirname, 'fake.py'), path.join(bin, name));
   process.env.FAKE_DIR = dir;
   w.set({ ts: 'Stopped', routes: false, paired: true, apps: [['Desktop', 1], ['Steam Big Picture', 2], ['Hollow Lantern', 3]] });
 
@@ -79,8 +79,8 @@ async function world(opts = {}) {
 
   w.options = {
     awakePort: 0, // localhost always answers
-    dir: path.join(dir, 'config'), flatpak: path.join(bin, 'flatpak'), tailscale: path.join(bin, 'tailscale'),
-    moonlightConf: path.join(dir, 'Moonlight.conf'), proc: path.join(dir, 'proc'), sys: path.join(dir, 'sys'),
+    dir: path.join(dir, 'config'), engine: path.join(bin, 'pc-portal-engine'), tailscale: path.join(bin, 'tailscale'),
+    moonlightConf: path.join(dir, 'identity/x/Moonlight.conf'), oldIdentity: path.join(dir, 'none'), proc: path.join(dir, 'proc'), sys: path.join(dir, 'sys'),
     pcPort: pc.address().port, nasPort: nas.address().port, wakeTargets: [['127.0.0.1', udp.address().port]],
     wakeTimeout: 1500, wakeResend: 300, pollMs: 100, shortStream: 200, speedWindow: 500,
     tsUpTimeout: 3000, tsLoginTimeout: 5000,

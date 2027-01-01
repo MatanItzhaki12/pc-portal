@@ -93,7 +93,7 @@ trial() {
     sleep 0.2
   done
   finish
-  if [ -f "$dir/loaded" ] && { [ -n "$stopped" ] || [ "$code" = 0 ]; }; then
+  if [ -f "$dir/loaded" ] && { [ -n "$stopped" ] || [ "$code" = 0 ] || [ "$code" = 75 ]; }; then
     rm -f "$here/unconfirmed" # it worked and was closed on purpose
   elif [ -n "$stopped" ] && [ -z "$hung" ] && [ $((SECONDS - begun)) -lt "$trial_seconds" ]; then
     : # closed before it could show anything: try once more next time
@@ -124,6 +124,8 @@ main() {
   # Steam counts the game as running while any child lives.
   [ -n "$updater" ] && kill "$updater" 2>/dev/null
   cleanup
+  # Settings asked for a restart, so that a waiting update goes in.
+  if [ "$code" = 75 ] && [ -z "$stopped" ]; then cd / && exec bash "$here/pc-portal.sh" "$@"; fi
   exit "$code"
 }
 

@@ -1,16 +1,17 @@
 'use strict';
 // The one place stream settings are chosen. Pure: same input, same output.
 
-const MODES = ['quality', 'balanced', 'performance'];
-const CAP = { quality: 40000, balanced: 25000, performance: 15000 }; // kbps
-const MARGIN = { quality: 0.7, balanced: 0.55, performance: 0.45 }; // share of measured speed we use
-const SAFE = { home: { quality: 25000, balanced: 18000, performance: 12000 }, away: { quality: 10000, balanced: 7000, performance: 5000 } };
-const SMOOTH = { quality: 7000, balanced: 4500, performance: 0 }; // below this many kbps, 30 fps looks better than 60
+// auto takes as much as the connection can carry; the others stop earlier on purpose.
+const MODES = ['auto', 'quality', 'balanced', 'performance'];
+const CAP = { auto: 80000, quality: 40000, balanced: 25000, performance: 15000 }; // kbps
+const MARGIN = { auto: 0.75, quality: 0.7, balanced: 0.55, performance: 0.45 }; // share of measured speed we use
+const SAFE = { home: { auto: 25000, quality: 25000, balanced: 18000, performance: 12000 }, away: { auto: 10000, quality: 10000, balanced: 7000, performance: 5000 } };
+const SMOOTH = { auto: 6000, quality: 7000, balanced: 4500, performance: 0 }; // below this many kbps, 30 fps looks better than 60
 
 // The size is always the screen's own: a smaller picture stretched over the screen looks pixelated,
 // which is worse than fewer bits or fewer frames.
 function plan(mode, link, away = false, screen = { width: 1280, height: 800 }) {
-  if (!MODES.includes(mode)) mode = 'balanced';
+  if (!MODES.includes(mode)) mode = 'auto';
   const measured = !!link && Number.isFinite(link.mbps) && link.mbps > 0;
   let bitrate;
   let shaky = false;

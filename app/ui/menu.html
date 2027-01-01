@@ -9,15 +9,16 @@
 </head>
 <body>
 <div id="scrim"></div>
-<div id="door"><div class="halo"></div><div class="ring"></div><div class="inside"></div></div>
+<canvas id="door" width="320" height="200"></canvas>
 <main id="menu">
   <div id="top"><span id="time"></span><span id="power"></span></div>
   <h1 id="game"></h1>
   <button data-do="resume">Back to game</button>
   <div id="picture">
+    <button data-do="mode" data-value="auto">Auto</button>
     <button data-do="mode" data-value="quality">Quality</button>
     <button data-do="mode" data-value="balanced">Balanced</button>
-    <button data-do="mode" data-value="performance">Performance</button>
+    <button data-do="mode" data-value="performance">Fast</button>
   </div>
   <p id="note"></p>
   <button data-do="stats"><span>Show stats</span><strong id="stats"></strong></button>
@@ -26,7 +27,7 @@
   <button data-do="close"><span>Close game</span><strong id="sure"></strong></button>
   <div id="link"></div>
 </main>
-<div id="hint"><span class="key">☰</span><span class="key">⧉</span> together opens the menu</div>
+<div id="hint"><span id="combo"></span><span id="say"></span></div>
 <script src="menu.js"></script>
 </body>
 </html>

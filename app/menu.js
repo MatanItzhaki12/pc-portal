@@ -28,7 +28,7 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(__dirname, 'ui/menu.html'));
   win.webContents.setZoomFactor(height / 800);
 
-  const pad = spawn('python3', ['-u', path.join(__dirname, 'pad.py')], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const pad = spawn('python3', ['-u', path.join(__dirname, 'pad.py'), process.env.PCP_COMBO || ''], { stdio: ['pipe', 'pipe', 'inherit'] });
   pad.on('exit', () => app.quit());
   let open = false;
   let hint;
@@ -67,7 +67,7 @@ app.whenReady().then(async () => {
   readline.createInterface({ input: process.stdin })
     .on('line', (line) => {
       const m = JSON.parse(line);
-      if (m.hint) { if (!open) show('hint'); } else win.webContents.send('state', { view: m });
+      if (m.hint) { if (!open) { win.webContents.send('state', { text: m.text || '' }); show('hint'); } } else win.webContents.send('state', { view: m });
     })
     .on('close', () => app.quit()); // PC Portal is gone, or the stream ended
   say('ready');

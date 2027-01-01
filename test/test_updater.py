@@ -161,7 +161,7 @@ class Updater(Base):
             z.writestr("version", "46.0.0")
         url = f"file://{archive}"
         self.publish(electron="46.0.0", electron_sha256="f" * 64)
-        with self.assertRaisesRegex(updater.Rejected, "Electron"):
+        with self.assertRaisesRegex(updater.Rejected, "wrong hash"):
             self.update(electron_url=url)
         self.assertFalse(self.next.exists())
         self.publish(electron="46.0.0", electron_sha256=digest(archive.read_bytes()))
@@ -173,6 +173,58 @@ class Updater(Base):
         self.assertFalse((self.next / "resources/default_app.asar").exists())
         self.assertEqual((self.next / "resources/app/name").read_text(), "new")
         self.assertEqual((self.install / "version").read_text(), ELECTRON)
+
+
+class Engine(Base):
+    """The streaming engine: its own branch, its own download."""
+
+    def offer(self, version="6.2.0-0123abcd", body="exit 2", extra=(), **change):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tar:
+            for name, data in {"engine/pc-portal-engine": f"#!/bin/bash\n{body}\n", "engine/build.txt": version}.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data.encode()))
+            for info, data in extra:
+                tar.addfile(info, io.BytesIO(data))
+        (self.dir / "engine.tgz").write_bytes(out.getvalue())
+        text = json.dumps({"version": version, "url": f"file://{self.dir}/engine.tgz", "sha256": digest(out.getvalue()), **change})
+        blob = self.git("--git-dir", str(self.remote), "hash-object", "-w", "--stdin", input=text)
+        tree = self.git("--git-dir", str(self.remote), "mktree", input=f"100644 blob {blob}\tengine.json\n")
+        commit = self.git("--git-dir", str(self.remote), "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-m", "e")
+        self.git("--git-dir", str(self.remote), "update-ref", "refs/heads/engine", commit)
+
+    def git(self, *args, **more):
+        return subprocess.run(["git", *args], check=True, capture_output=True, text=True, **more).stdout.strip()
+
+    def get(self):
+        return updater.update_engine(self.config, str(self.remote))
+
+    def test_installs_then_says_up_to_date_then_updates(self):
+        self.offer()
+        self.assertEqual(self.get(), "Updated to 6.2.0-0123abcd")
+        self.assertTrue(os.access(self.config / "engine/pc-portal-engine", os.X_OK))
+        self.assertEqual(self.get(), "Up to date")
+        self.offer("6.3.0-0123abcd")
+        self.assertEqual(self.get(), "Updated to 6.3.0-0123abcd")
+        self.assertEqual((self.config / "engine.previous/build.txt").read_text(), "6.2.0-0123abcd")
+        self.assertFalse((self.config / "engine.tar.gz").exists())
+
+    def test_one_that_does_not_start_or_is_not_what_was_promised_changes_nothing(self):
+        self.offer()
+        self.get()
+        link = tarfile.TarInfo("engine/x")
+        link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+        for bad in ({"body": "exit 127"}, {"sha256": "0" * 64}, {"extra": [(link, b"")]}, {"extra": [(tarfile.TarInfo("engine/../x"), b"")]},
+                    {"url": "https://example.com/engine.tgz"}):
+            self.offer("6.3.0-0123abcd", **bad)
+            with self.assertRaises(updater.Rejected):
+                self.get()
+            self.assertEqual((self.config / "engine/build.txt").read_text(), "6.2.0-0123abcd")
+            self.assertFalse((self.config / "engine.tmp").exists())
+
+    def test_offline(self):
+        self.assertEqual(updater.update_engine(self.config, str(self.dir / "none")), "No connection to GitHub")
 
 
 class Download(unittest.TestCase):

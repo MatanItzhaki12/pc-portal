@@ -65,12 +65,12 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
       const scope = document.querySelector('#overlay').hidden ? document.body : document.querySelector('#dialog');
       for (const e of scope.querySelectorAll('h1,h2,p,button,span,strong,.stat,#sign,#version,#dialog')) {
         const r = e.getBoundingClientRect();
-        if (!r.width || e.closest('#shelf, #grid')) continue;
+        if (!r.width || e.closest('#shelf, #grid, #rows, #boot')) continue;
         const what = (e.id || e.className || e.tagName) + ' "' + e.textContent.trim().slice(0, 30) + '"';
         const box = scope !== document.body && scope.getBoundingClientRect();
         if (box && (r.x < box.x - 1 || r.right > box.right + 1)) out.push('outside the dialog: ' + what);
         if (r.right > 1281 || r.bottom > 801 || r.x < -1 || r.y < -1) out.push('off screen: ' + what);
-        if (e.id !== 'title' && (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline')) out.push('clipped: ' + what);
+        if (e.id !== 'title' && !e.matches('.words h2') && (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline')) out.push('clipped: ' + what);
         if (parseFloat(getComputedStyle(e).fontSize) < 16) out.push('small: ' + what);
       }
       const d = document.querySelector('#dialog');
@@ -99,17 +99,18 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   assert.equal(await js('innerWidth + "x" + innerHeight'), '1280x800');
 
   // Mode switch with triggers, then by moving to it
-  await press('rt');
-  await until(`document.querySelector('[data-mode=performance]').classList.contains('on')`);
+  await press('lt');
+  await until(`document.querySelector('[data-mode=quality]').classList.contains('on')`);
   await press('lt');
   await until(`document.querySelector('[data-mode=balanced]').classList.contains('on')`);
   await press('down');
   assert.equal(await focused(), 'Balanced');
   await press('left');
+  await press('left');
   await press('a');
-  await until(`document.querySelector('[data-mode=quality]').classList.contains('on')`);
+  await until(`document.querySelector('[data-mode=auto]').classList.contains('on')`);
   await press('down'); // game row
-  assert.equal(await js('state.games.length'), 5); // two launchers of one game are one tile
+  assert.equal(await js('state.games.length'), 3); // two launchers of one game are one tile, and the PC's own screens are elsewhere
   for (let i = 0; i < 8 && !(await js(`selected.startsWith('A Very Long')`)); i++) await press('right');
   await until(text('A Very Long Game Title'));
   await snap('home-long-title');
@@ -124,7 +125,7 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await press('a');
   await until(text('together for the menu'));
   await until(`document.querySelector('#overlay').hidden`);
-  assert.equal(w.calls('flatpak').filter((c) => c[2] === 'stream')[0].at(-1), 'Tidewater');
+  assert.equal(w.calls('pc-portal-engine').filter((c) => c[0] === 'stream')[0].at(-1), 'Tidewater');
   await until(`state.games[0].title === 'Night Courier' && state.games[0].launcherChosen`);
 
   // Library: up from a scrolled list goes through every row, then to the filters. No mouse tooltips.
@@ -153,6 +154,12 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await snap('library');
   await press('y');
   await until(`state.games.some((g) => g.favourite)`);
+  assert.deepEqual(await js(`(() => { const first = []; for (let i = 0; i < 3; i++) { nextSort(); first.push(SORTS[sort] + ': ' + found()[0].title); } return first; })()`),
+    ['Last played: Night Courier', 'Most played: A Very Long Game Title: The Definitive Anniversary Edition', 'A to Z: A Very Long Game Title: The Definitive Anniversary Edition']);
+  const before = await js('selected');
+  await js('surprise(); true');
+  assert.deepEqual([await js('tab'), await focused(), (await js('selected')) !== before], ['play', 'Play', true]);
+  await js(`go('library'); true`);
   await press('x');
   await until(text('Search your games'));
   await snap('search');
@@ -162,17 +169,38 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await press('b');
   await until(`query === ''`);
 
-  // Connection page
+  // My PC
   await press('rb');
   await until(text('ms delay to home'));
-  await until(text('Version 1.0.0'));
-  await snap('connection');
+  assert.deepEqual(await js(`[...document.querySelectorAll('#screens strong')].map((e) => e.textContent)`), ['Desktop', 'Big Picture', 'Shut down PC', 'Test connection']);
+  await snap('my-pc');
+
+  // Settings: give Back another button, use it, and put all back
+  await press('rb');
+  await until(text('Menu while playing'));
+  await snap('settings');
+  await js(`focus(document.querySelector('[data-row=button-b]')); true`);
+  await press('a');
+  await until(text('Press the button you want'));
+  await snap('bind');
+  await press('x');
+  await until(`state.buttons.b === 2 && state.buttons.x === 1 && document.querySelector('#overlay').hidden`);
+  await press('x');
+  await until(`tab === 'play'`);
+  await js(`window.portal.do('buttons', null); go('settings'); true`);
+  await until(`state.buttons.b === 1`);
   await press('b');
   await until(`tab === 'play'`);
   for (let i = 0; i < 4 && (await focused()) !== 'Play'; i++) await press('up');
   assert.equal(await focused(), 'Play');
 
-  // Play: Moonlight opens, the pad is ignored, we come back
+  // Play: the robot crosses while the engine connects, the pad is ignored, we come back
+  w.set({ stepSeconds: 0.5 });
+  await press('a');
+  await until(text('Agreeing on the picture'));
+  await shot('connecting');
+  await press('b'); // changed my mind
+  await until(`!state.busy && document.querySelector('#overlay').hidden`);
   await press('a');
   await until(text('together for the menu'));
   await press('b');
@@ -180,7 +208,8 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   assert.equal(await js('tab'), 'play');
   await snap('streaming');
   await until(`document.querySelector('#overlay').hidden`);
-  assert.equal(w.calls('flatpak').filter((c) => c[2] === 'stream').length, 2);
+  w.set({ stepSeconds: 0 });
+  assert.equal(w.calls('pc-portal-engine').filter((c) => c[0] === 'stream').length, 3);
 
   // Running session
   w.set({ currentGame: 3 });
@@ -204,7 +233,8 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   // An address on the keypad
   await press('start');
   await until(text('NAS address away'));
-  for (let i = 0; i < 4; i++) await press('down');
+  await js(`focus(document.querySelector('[data-row=pcHost]')); true`);
+  await snap('settings-end');
   await press('a');
   await until(`!!document.querySelector('.keypad')`);
   await snap('keypad');
@@ -212,8 +242,9 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await press('b');
   await until(`document.querySelector('#overlay').hidden`);
   fs.writeFileSync(path.join(w.dir, 'next.json'), '{"version":"1.0.999"}');
-  await until(text('Update 1.0.999 is ready'));
-  await snap('connection-update');
+  await until(text('1.0.999 ready'));
+  await js(`focus(document.querySelector('[data-row=update]')); true`);
+  await snap('settings-update');
   await press('b');
 
   // Exit dialog
@@ -246,7 +277,7 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   // Waking
   w.wakeTurnsPcOn = false;
   w.pcOn = false;
-  await until(text('PC asleep'));
+  await until(text('PC off'));
   await snap('asleep');
   await press('a');
   await until(text('Waking your PC'));
@@ -296,7 +327,7 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
     console.log('ok', name);
   };
   const steer = async (...words) => { for (const word of words) { tell({ press: word }); await sleep(40); } };
-  tell({ view: { title: names[5], mode: 'balanced', words: '1280 x 800, 60 fps, 25 Mbps', stats: false, battery: { percent: 100, charging: true }, band: '5', live: { delayMs: 12, jitterMs: 21 } } });
+  tell({ view: { title: names[5], combo: 'start+select', mode: 'balanced', words: '1280 x 800, 60 fps, 25 Mbps', stats: false, battery: { percent: 100, charging: true }, band: '5', live: { delayMs: 12, jitterMs: 21 } } });
   tell({ show: 'menu' });
   await look('menu');
   await steer('down', 'right');
@@ -305,8 +336,11 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await steer('down', 'a', 'down', 'down', 'down', 'a');
   await look('menu-close');
   await steer('a', 'b');
+  tell({ text: '' });
   tell({ show: 'hint' });
   await look('menu-hint');
+  tell({ text: 'Battery at 14%' });
+  await look('menu-battery');
   assert.deepEqual(did, [['mode', 'performance'], ['stats', undefined], ['close', undefined], ['resume', undefined]]);
   menu.destroy();
 

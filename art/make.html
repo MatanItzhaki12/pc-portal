@@ -1,0 +1,56 @@
+<!doctype html><meta charset="utf-8">
+<!-- Draws the pictures Steam shows for PC Portal. art/make.sh turns this page into PNG files. -->
+<style>@font-face{font-family:J;src:url(../app/ui/fonts/jersey10.ttf)}body{margin:0;font-family:J}</style><body><script src="../app/ui/scene.js"></script><script>
+const { C, ORANGE, BLUE, CUBE, ROBOT, px, room, portal, glow, sprite, big, robot, on } = Scene.kit;
+const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+// Text with hard edges: no half transparent pixels.
+function word(c, text, x, y, size, colour) {
+  const t = canvas(c.canvas.width, c.canvas.height).getContext('2d');
+  t.font = `${size}px J`; t.textBaseline = 'top'; t.fillStyle = colour; t.fillText(text, x, y);
+  const d = t.getImageData(0, 0, t.canvas.width, t.canvas.height);
+  for (let i = 3; i < d.data.length; i += 4) d.data[i] = d.data[i] > 120 ? 255 : 0;
+  t.putImageData(d, 0, 0); c.drawImage(t.canvas, 0, 0);
+}
+function name(c, x, y, size, gap) { // "PC" belongs to the orange side, "PORTAL" to the blue one
+  for (const [dx, dy, a, b] of [[2, 2, C.k, C.k], [0, 0, C.r, C.u], [0, -1, C.o, C.b]]) { word(c, 'PC', x + dx, y + dy, size, a); word(c, 'PORTAL', x + gap + dx, y + dy, size, b); }
+}
+const inside = (x, y, rx, h) => ((x * 3 + y * 5 + 400) % 11 === 0 && Math.hypot(x / rx, y / h) < 0.8 ? '#101a30' : C.k);
+const pictures = {
+  tall(c) { // 150 x 225
+    c.drawImage(room(176), 0, 0);
+    portal(42, 74, 26, 50, ORANGE, 1, inside); portal(109, 112, 28, 54, BLUE, 1, inside);
+    robot(62, 176, { jump: 34, walking: false });
+    px(0, 176, 150, 1, C.m);
+    name(c, 8, 186, 38, 40);
+  },
+  wide(c) { // 230 x 108
+    c.drawImage(room(84), 0, 0);
+    portal(34, 46, 17, 34, ORANGE, 1, inside); portal(197, 46, 17, 34, BLUE, 1, inside);
+    for (let i = 0; i < 18; i++) { px(56 + i * 7, 84, 6, 4, i < 9 ? C.o : C.b); px(56 + i * 7, 84, 6, 1, i < 9 ? C.O : C.B); }
+    robot(103, 84, {});
+    name(c, 58, 4, 32, 34);
+  },
+  hero(c) { // 480 x 155
+    c.drawImage(room(118), 0, 0);
+    portal(268, 64, 28, 54, ORANGE, 1, inside); portal(424, 64, 28, 54, BLUE, 1, inside);
+    for (let i = 0; i < 16; i++) { px(291 + i * 7, 118, 6, 5, i < 8 ? C.o : C.b); px(291 + i * 7, 118, 6, 1, i < 8 ? C.O : C.B); }
+    robot(340, 118, {});
+  },
+  logo(c) { name(c, 2, 2, 56, 58); }, // 200 x 60, see-through
+  icon(c) { // 64 x 64
+    px(0, 0, 64, 64, C.d);
+    c.save(); c.beginPath(); c.rect(0, 0, 32, 64); c.clip(); portal(32, 32, 24, 28, ORANGE); c.restore();
+    c.save(); c.beginPath(); c.rect(32, 0, 32, 64); c.clip(); portal(32, 32, 24, 28, BLUE); c.restore();
+    big(20, 22, () => sprite(ROBOT, 0, -1));
+  },
+};
+const sizes = { tall: [150, 225], wide: [230, 108], hero: [480, 155], logo: [200, 60], icon: [64, 64] };
+document.fonts.load('40px J').then(() => {
+  const which = location.hash.slice(1);
+  const [w, h] = sizes[which];
+  const low = canvas(w, h); const c = low.getContext('2d');
+  on(c, w, h, 9); pictures[which](c);
+  const out = canvas(w * 4, h * 4); const o = out.getContext('2d'); o.imageSmoothingEnabled = false; o.drawImage(low, 0, 0, w * 4, h * 4);
+  out.style.display = 'block'; document.body.replaceChildren(out);
+});
+</script>
