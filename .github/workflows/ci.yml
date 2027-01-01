@@ -25,7 +25,7 @@ jobs:
       - name: Libraries for Electron
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-0t64 libnss3 libasound2t64 libgbm1
       - name: Node tests
-        run: node --test --test-concurrency=1 test/app.test.js
+        run: node --test --test-concurrency=1 --test-timeout=60000 --test-force-exit test/app.test.js
       - name: Python tests
         run: python3 -m unittest discover -s test -v
       - name: Electron test

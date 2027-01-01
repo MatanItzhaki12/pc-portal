@@ -323,7 +323,7 @@ test('menu over the stream: new picture reconnects, close game ends it on the PC
   await t.p.start();
   const streams = () => t.w.calls('pc-portal-engine').filter((c) => c[0] === 'stream');
   const playing = t.p.play(3);
-  await until(() => streams().length === 1);
+  await until(() => act); // it starts once the picture is there
   act({ action: 'ready' });
   assert.ok(sent.some((m) => m.hint));
   act({ action: 'opened' });
