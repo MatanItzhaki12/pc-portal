@@ -660,7 +660,7 @@ test('rescan: waits for the new list, says what changed, and an old or silent NA
   const t = await setup({ home: true });
   await t.p.start();
   await t.p.rescan();
-  assert.equal(t.p.view().scan.text, 'The NAS did not answer');
+  assert.equal(t.p.view().scan.text, 'The helper at home did not answer');
   let looks = 0;
   t.w.scan = () => {
     looks++;
@@ -676,5 +676,88 @@ test('rescan: waits for the new list, says what changed, and an old or silent NA
   t.w.scan = () => ({ asked: 1000, done: true, added: [], removed: [] });
   await t.p.rescan();
   assert.equal(t.p.view().scan.text, 'Nothing new');
+  await t.done();
+});
+
+const only = (t, settings) => { fs.writeFileSync(path.join(t.dir, 'config/settings.json'), JSON.stringify(settings)); };
+
+test('only a PC address: it plays, and learns the router and the MAC by itself', async () => {
+  const t = await setup({ home: true }, (w) => only(w, { pcHost: '127.0.0.1' }));
+  fs.appendFileSync(path.join(t.w.options.proc, 'net/arp'), '127.0.0.1 0x1 0x2 02:00:00:00:00:10 * wlan0\n');
+  await t.p.start();
+  await until(() => t.p.lib.homeRouter);
+  const v = t.p.view();
+  assert.deepEqual([v.missing, v.away, v.pc, v.helper, v.error], [false, false, 'on', false, null]);
+  assert.equal(v.settings.pcMac, '02:00:00:00:00:10');
+  await t.p.play(3);
+  assert.equal(t.p.view().error, null);
+  await t.p.rescan();
+  assert.equal(t.p.view().scan.text, 'Read again from Sunshine');
+  // another network: now it knows that this is not home
+  t.w.network({ home: false });
+  await t.p.connect();
+  assert.deepEqual([t.p.view().away, t.w.state().ts], [true, 'Running']);
+  // off, at home, without a helper: waking is offered
+  t.w.network({ home: true });
+  t.w.pcOn = false;
+  await t.p.connect();
+  assert.equal(t.p.view().pc, 'asleep');
+  await t.done();
+});
+
+test('away without Tailscale: says where to set it up; with an address in Tailscale that one is used', async () => {
+  const t = await setup({ home: false }, (w) => { w.pcOn = false; });
+  t.p.o.tailscale = null;
+  Object.defineProperty(t.p.ts, 'bin', { get: () => null });
+  await t.p.start();
+  assert.equal(t.p.view().error.title, 'You are away from home');
+  assert.match(t.p.view().error.text, /set up Tailscale/);
+  await until(() => t.p.view().ts.kind === null);
+  t.p.settings.pcAway = '100.64.0.9';
+  assert.equal(t.p.pcHost(), '100.64.0.9');
+  t.p.state.away = false;
+  assert.equal(t.p.pcHost(), '127.0.0.1');
+  await t.done();
+});
+
+test('Tailscale set to never stays off when away', async () => {
+  const t = await setup({ home: false });
+  t.p.saveSettings({ tailscale: 'off' });
+  await t.p.queue;
+  assert.ok(!t.w.calls('tailscale').some((c) => c[0] === 'up'));
+  await t.p.play(3);
+  assert.equal(t.p.view().error, null);
+  await t.done();
+});
+
+test('Tailscale setup: wrong password, then sign in with a QR code at home, and it is off again after', async () => {
+  const t = await setup({ home: true }, (w) => w.set({ ts: 'NeedsLogin', qr: true }));
+  await t.p.start();
+  assert.deepEqual(await t.p.tsSetup('install', 'wrong'), { ok: false, error: 'password' });
+  assert.equal((await t.p.tsSetup('install; rm', 'Right 1')).ok, false);
+  assert.equal((await t.p.tsSetup('install', 'Right 1')).ok, true);
+  assert.ok(t.views.some((v) => v.tsStep === 'Downloading Tailscale'));
+  await until(() => t.p.view().login?.qr);
+  assert.equal(t.p.view().login.qr.split('\n').length, 21);
+  t.w.set({ ts: 'Stopped' });
+  await until(() => t.p.view().ts.signedIn && !t.p.view().login);
+  assert.equal(t.w.state().ts, 'Stopped');
+  assert.ok(!fs.existsSync(marker(t.w)));
+  for (const f of fs.readdirSync(t.w.options.dir, { recursive: true })) {
+    const file = path.join(t.w.options.dir, f);
+    if (fs.statSync(file).isFile()) assert.ok(!fs.readFileSync(file, 'utf8').includes('Right 1'), f);
+  }
+  assert.ok(!JSON.stringify(t.views).includes('Right 1'));
+  await t.p.tsSignOut();
+  assert.equal(t.p.view().ts.signedIn, false);
+  await t.done();
+});
+
+test('finding a PC, and optional addresses can be emptied', async () => {
+  const t = await setup({ home: true });
+  await t.p.findPc();
+  assert.deepEqual(t.p.view().found, { list: [{ host: '127.0.0.1', name: 'PC' }] });
+  assert.equal(t.p.saveSettings({ nasHome: '' }).ok, true);
+  assert.equal(t.p.saveSettings({ pcHost: '' }).ok, false);
   await t.done();
 });

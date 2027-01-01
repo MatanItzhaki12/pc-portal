@@ -109,6 +109,7 @@ async function world(opts = {}) {
     dir: path.join(dir, 'config'), engine: path.join(bin, 'pc-portal-engine'), tailscale: path.join(bin, 'tailscale'),
     moonlightConf: path.join(dir, 'identity/x/Moonlight.conf'), oldIdentity: path.join(dir, 'none'), proc: path.join(dir, 'proc'), sys: path.join(dir, 'sys'),
     pcPort: pc.address().port, nasPort: nas.address().port, wakeTargets: [['127.0.0.1', udp.address().port]],
+    scanHosts: ['127.0.0.1'], tailscaleSetup: path.join(__dirname, 'fake_setup.py'),
     wakeTimeout: 1500, wakeResend: 300, pollMs: 100, shortStream: 200, speedWindow: 500,
     tsUpTimeout: 3000, tsLoginTimeout: 5000,
   };

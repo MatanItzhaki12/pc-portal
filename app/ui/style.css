@@ -153,6 +153,11 @@ header .key { margin: 0; background: var(--raise); color: var(--dim); box-shadow
 .url { font-size: 24px !important; color: var(--text) !important; background: var(--ink); padding: 16px; user-select: text; }
 #dialog .keypad { display: grid; grid-template-columns: repeat(6, 1fr); gap: 16px; margin-top: 20px; }
 #dialog .keypad.letters { grid-template-columns: repeat(9, 1fr); }
+#dialog .keypad.password { grid-template-columns: repeat(10, 1fr); gap: 12px; }
+#dialog .keypad.password button { min-height: 52px; min-width: 0; }
+#dialog .keypad.password + .row { gap: 12px; }
+#dialog .keypad.password + .row button { padding: 4px 16px; min-width: 0; }
+.qr { display: block; width: 246px; margin: 12px auto; image-rendering: pixelated; }
 .keypad button { font-size: 26px; padding: 4px; }
 .entry { font-size: 34px; background: var(--ink); padding: 12px 16px; min-height: 68px; overflow-wrap: anywhere; }
 .entry::after { content: ""; display: inline-block; width: 16px; height: 28px; margin-left: 4px; background: var(--side); vertical-align: -4px; animation: blink 1s steps(1) infinite; }

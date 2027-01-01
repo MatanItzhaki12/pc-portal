@@ -3,7 +3,8 @@
 # if the app changed it. A new version that does not work is replaced by the previous one.
 here="$(dirname "$(readlink -f "$0")")"
 dir="${XDG_CONFIG_HOME:-$HOME/.config}/pc-portal"
-ts="${PCP_TAILSCALE:-/opt/tailscale/tailscale}"
+ts="$PCP_TAILSCALE"
+for t in /opt/tailscale/tailscale /usr/bin/tailscale /opt/pc-portal-tailscale/tailscale; do [ -z "$ts" ] && [ -x "$t" ] && ts="$t"; done
 app="${PCP_APP:-$here/pc-portal}"
 trial_seconds="${PCP_TRIAL_SECONDS:-15}" # a new version must live this long
 load_limit="${PCP_LOAD_LIMIT:-30}"       # and show its window within this

@@ -37,9 +37,16 @@ if name == "tailscale":
         print(json.dumps({"BackendState": state, "AuthURL": ""}))
     elif args[:2] == ["debug", "prefs"]:
         print(json.dumps({"RouteAll": s.get("routes", False)}))
-    elif args == ["up"]:
+    elif args == ["version"]:
+        print("1.2.3\n  go")
+    elif args == ["logout"]:
+        save(ts="NeedsLogin")
+    elif args[:1] == ["up"]:
         if state == "NeedsLogin":
             print("\nTo authenticate, visit:\n\n\thttps://login.tailscale.com/a/fake123\n", file=sys.stderr, flush=True)
+            for y in range(20 if s.get("qr") else 0):
+                print("████" + "".join("█▀▄ "[(x * 7 + y * 5 + x * y) % 4] for x in range(33)) + "████", file=sys.stderr)
+            print("▀" * 41 if s.get("qr") else "", file=sys.stderr, flush=True)
             while load().get("ts") == "NeedsLogin":
                 time.sleep(0.05)
         save(ts="Running")

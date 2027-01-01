@@ -270,7 +270,40 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
 
   // An address on the keypad
   await press('start');
-  await until(text('NAS address away'));
+  await until(text('Helper at home'));
+
+  // Tailscale as an extension: explanation, password on the keys, QR code; then finding the PC
+  w.set({ ts: 'NeedsLogin', qr: true });
+  await js(`state.ts = { kind: null }; render(); focus(document.querySelector('[data-row=ts-setup]')); true`);
+  await snap('ts-setup');
+  await press('a');
+  await until(text('Play away from home'));
+  await snap('ts-intro');
+  await press('a');
+  await until(text('Your Deck password'));
+  const tap = (label) => js(`[...document.querySelectorAll('#dialog button')].find((b) => b.textContent === ${JSON.stringify(label)}).click(); true`);
+  await tap('Shift');
+  await tap('R');
+  await tap('Shift');
+  for (const c of 'ight') await tap(c);
+  await snap('ts-password');
+  await tap('Install');
+  await until(text('not the right password'));
+  for (const c of 'Right 1') await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '${c}', bubbles: true })); window.dispatchEvent(new KeyboardEvent('keydown', { key: '${c}' })); true`);
+  const typed = await js('local.value');
+  if (typed !== 'Right 1') await js(`local.value = 'Right 1'; render(); true`);
+  await tap('Install');
+  await until(`!!document.querySelector('.qr')`);
+  await snap('ts-qr');
+  w.set({ ts: 'Stopped', qr: false });
+  await until(text('Signed in'));
+  await js(`focus(document.querySelector('[data-row=ts-auto]')); true`);
+  await snap('ts-ready');
+  await js(`focus(document.querySelector('[data-row=find]')); true`);
+  await press('a');
+  await until(text('Which one is your PC'));
+  await snap('find');
+  await press('b');
   await js(`focus(document.querySelector('[data-row=pcHost]')); true`);
   await snap('settings-end');
   await press('a');

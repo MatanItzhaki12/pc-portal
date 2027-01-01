@@ -9,8 +9,9 @@ const { plan, MODES } = require('./plan');
 const { Tailscale } = require('./tailscale');
 
 // Empty until ~/.config/pc-portal/settings.json or the Settings page fills them in.
-const DEFAULTS = { pcHost: '', pcMac: '', nasHome: '', nasAway: '', routerMac: '', location: 'auto' };
-const REQUIRED = ['pcHost', 'pcMac', 'nasHome', 'nasAway'];
+// Only the PC's address is needed. pcAway is its address in Tailscale; nasHome and nasAway are for the helper (nas/).
+const DEFAULTS = { pcHost: '', pcMac: '', pcAway: '', nasHome: '', nasAway: '', routerMac: '', location: 'auto', tailscale: 'auto' };
+const REQUIRED = ['pcHost'];
 const SCREENS = ['Desktop', 'Steam Big Picture']; // the PC itself, not a game
 const POWER_OFF = 'PC Portal Shut Down'; // the Sunshine entry that turns the PC off, never shown
 const BUTTONS = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9 }; // as the browser counts them
@@ -25,8 +26,12 @@ const VALID = {
   nasHome: /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/,
   nasAway: /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/,
   routerMac: /^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/,
+  pcAway: /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/,
   location: /^(auto|home|away)$/,
+  tailscale: /^(auto|off)$/,
 };
+const valid = (k, v) => VALID[k].test(v) || (v === '' && DEFAULTS[k] === '' && !REQUIRED.includes(k));
+const PRIVATE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/;
 
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
 
@@ -42,7 +47,9 @@ class Portal {
     this.o = {
       dir: path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'pc-portal'),
       engine: null, // the streaming part, built from Moonlight; see engine/
-      tailscale: '/opt/tailscale/tailscale',
+      tailscale: null, // found by itself, see tailscale.js
+      tailscaleSetup: path.join(__dirname, 'tailscale_setup.py'),
+      scanHosts: null,
       oldIdentity: path.join(home, sys.OLD_MOONLIGHT, sys.IDENTITY),
       proc: '/proc', sys: '/sys',
       version: require('./package.json').version,
@@ -64,8 +71,8 @@ class Portal {
     this.adoptIdentity();
     const saved = readJson(this.file('settings.json'));
     this.settings = { ...DEFAULTS };
-    for (const k of Object.keys(DEFAULTS)) if (VALID[k].test(saved[k] ?? '')) this.settings[k] = saved[k];
-    this.lib = { apps: [], lastPlayed: {}, minutes: {}, favourites: [], launcher: {}, modes: {}, hidden: [], links: {}, meta: {}, menuHints: 0, sounds: true, stats: false, calm: false, swap: false, combo: COMBOS[0], buttons: {}, mode: 'auto', ...readJson(this.file('library.json')) };
+    for (const k of Object.keys(DEFAULTS)) if (typeof saved[k] === 'string' && valid(k, saved[k])) this.settings[k] = saved[k];
+    this.lib = { apps: [], lastPlayed: {}, minutes: {}, favourites: [], launcher: {}, modes: {}, hidden: [], links: {}, meta: {}, homeRouter: '', menuHints: 0, sounds: true, stats: false, calm: false, swap: false, combo: COMBOS[0], buttons: {}, mode: 'auto', ...readJson(this.file('library.json')) };
     if (!this.lib.autoSeen) Object.assign(this.lib, { autoSeen: true, mode: 'auto' }); // once, when auto is new to this device
     this.ts = new Tailscale({
       bin: this.o.tailscale, marker: this.file('tailscale-owned'),
@@ -73,7 +80,7 @@ class Portal {
     });
     this.state = {
       away: null, online: true, pc: 'checking', runningId: 0, paired: null, pairing: null, busy: null, error: null,
-      login: null, left: false, scan: null, measuring: false, link: null, external: false, battery: null, wifi: null, band: null,
+      login: null, left: false, scan: null, found: null, ts: { kind: null }, measuring: false, link: null, external: false, battery: null, wifi: null, band: null,
       version: this.o.version, update: this.stagedVersion(), engine: this.engineVersion(), updates: {},
     };
     try { this.pictures = new Set(fs.readdirSync(this.file('art'))); } catch { this.pictures = new Set(); }
@@ -110,7 +117,7 @@ class Portal {
       ...s, games: games.length ? games : tiles.some(shown) ? tiles.filter(shown) : tiles, screens: games.length ? tiles.filter((t) => !all.includes(t)) : [],
       hidden: all.filter((t) => this.lib.hidden.includes(t.title)).map((t) => t.title),
       combo: COMBOS.includes(this.lib.combo) ? this.lib.combo : COMBOS[0], buttons: { ...BUTTONS, ...this.lib.buttons },
-      canPowerOff: s.pc === 'on' && !!this.powerApp, sounds: this.lib.sounds, stats: this.lib.stats, calm: this.lib.calm, swap: this.lib.swap, mode: this.lib.mode, settings: this.settings, missing: this.missing,
+      helper: !!this.nas(), canPowerOff: s.pc === 'on' && !!this.powerApp, sounds: this.lib.sounds, stats: this.lib.stats, calm: this.lib.calm, swap: this.lib.swap, mode: this.lib.mode, settings: this.settings, missing: this.missing,
       plan: plan(this.lib.mode, s.link, away, this.o.screen()),
       words: Object.fromEntries(MODES.map((m) => [m, plan(m, s.link, away, this.o.screen()).words])),
     };
@@ -165,11 +172,16 @@ class Portal {
   async rescan() {
     if (this.scanning || this.state.busy || this.state.external || this.missing) return;
     if (this.state.pc !== 'on') return this.set({ scan: { text: 'Turn your PC on first' } });
+    if (!this.nas()) { // then Sunshine's own list is all there is
+      this.appsStale = true;
+      await this.serial(() => this.refresh());
+      return this.set({ scan: { text: 'Read again from Sunshine' } });
+    }
     this.scanning = true;
     this.set({ scan: { busy: true, text: 'Looking through your PC' } });
     const r = await sys.rescan(this.nas(), this.o.nasPort, { pollMs: this.o.pollMs, onState: (s) => this.set({ scan: { busy: true, text: s.note || 'Looking through your PC' } }) });
     const names = (list, word) => (!list?.length ? '' : `${list.length} ${word}${list.length < 3 ? `: ${list.join(', ')}` : ''}`);
-    const text = !r ? 'The NAS did not answer' : r.note || [names(r.added, 'new'), names(r.removed, 'removed')].filter(Boolean).join(', ') || 'Nothing new';
+    const text = !r ? 'The helper at home did not answer' : r.note || [names(r.added, 'new'), names(r.removed, 'removed')].filter(Boolean).join(', ') || 'Nothing new';
     if (r && (r.added?.length || r.removed?.length)) {
       // Sunshine starts again with the new list, which takes about half a minute.
       this.set({ scan: { busy: true, text: 'Adding them on your PC' } });
@@ -339,7 +351,10 @@ class Portal {
     // Our own router is enough to be home. Its address can be unknown for a moment after the network changed, and
     // "away" is expensive: it sends everything through Tailscale. So ask a few times before believing that.
     // Without routerMac only our own helper counts, so another network's device at that address does not.
-    const router = this.settings.routerMac.toLowerCase().replace(/-/g, ':');
+    // With neither, it is the router behind which the PC answered last time; before that, this must be home.
+    const { routerMac, nasHome } = this.settings;
+    const router = (routerMac || (nasHome ? '' : this.lib.homeRouter)).toLowerCase().replace(/-/g, ':');
+    if (!router && !nasHome) return { online: true, away: false };
     let mac = null;
     for (let i = 0; router && !mac && i < 5; i++) {
       if (i) await sys.sleep(this.o.pollMs);
@@ -351,7 +366,89 @@ class Portal {
     return { online: true, away: !home };
   }
 
+  // What a working connection at home tells us, so nobody has to type it: the router, and the PC's MAC to wake it.
+  async learn() {
+    const { pcHost, pcMac, routerMac, nasHome } = this.settings;
+    if (this.state.away !== false || this.state.paired !== true || !PRIVATE.test(pcHost)) return;
+    const mac = pcMac ? null : sys.arpMac(this.o.proc, pcHost);
+    if (mac) {
+      this.settings.pcMac = mac;
+      writeJson(this.file('settings.json'), { ...readJson(this.file('settings.json')), pcMac: mac });
+      this.set({});
+    }
+    if (routerMac || nasHome) return;
+    const route = sys.defaultRoute(this.o.proc);
+    const router = route && (await sys.gatewayMac(this.o.proc, route));
+    if (!router || router === this.lib.homeRouter || (this.ts.bin && (await this.ts.status()).state === 'Running')) return;
+    this.lib.homeRouter = router;
+    this.saveLib();
+  }
+
+  pcHost() { return (this.state.away && this.settings.pcAway) || this.settings.pcHost; }
+
+  async findPc() {
+    if (this.state.found?.busy) return;
+    this.set({ found: { busy: true, list: [] } });
+    this.set({ found: { list: await sys.findPcs(this.o.pcPort, this.o.proc, this.o.scanHosts) } });
+  }
+
+  // ---- Tailscale, an extension the user can add ----
+
+  async tsInfo() {
+    const { state } = await this.ts.status();
+    const kind = !this.ts.bin ? null : this.ts.ours ? 'ours' : 'other';
+    this.set({ ts: { kind, signedIn: ['Running', 'Stopped', 'Starting'].includes(state), broken: !!kind && state === 'Unavailable', version: kind ? await this.ts.version() : null } });
+  }
+
+  // install also updates and repairs. The password goes to sudo and is kept nowhere. Resolves {ok, error}.
+  async tsSetup(what, password) {
+    if (!['install', 'remove'].includes(what) || this.settingUp || this.state.busy || this.state.external) return { ok: false, error: 'Not now. Try again in a moment.' };
+    if (this.ts.bin && !this.ts.ours && !this.ts.given) return { ok: false, error: 'This Tailscale was not added by PC Portal.' };
+    this.settingUp = true;
+    this.ts.cancel();
+    let last = {};
+    await this.serial(async () => {
+      if (what === 'remove') await this.ts.release();
+      let rest = '';
+      await sys.run('python3', [this.o.tailscaleSetup, what], {
+        input: `${password}\n`, timeout: 15 * 60000,
+        onText: (text, log) => {
+          if (log) return;
+          const lines = (rest + text).split('\n');
+          rest = lines.pop();
+          for (const line of lines) { try { last = JSON.parse(line); } catch { continue; } if (last.step) this.set({ tsStep: last.step }); }
+        },
+      });
+    });
+    this.settingUp = false;
+    this.set({ tsStep: null });
+    await this.tsInfo();
+    if (last.ok && what === 'install' && !this.state.ts.signedIn) this.tsSignIn();
+    return { ok: !!last.ok, error: last.error || 'It stopped halfway. Try again.' };
+  }
+
+  // Once, from Settings. At home it is turned off again right after.
+  tsSignIn() {
+    this.ts.cancel();
+    return this.serial(async () => {
+      this.loginSkipped = false;
+      const r = await this.ts.up((url, qr) => this.set({ login: { url, qr, asked: true } }));
+      if (this.closed) return;
+      if (!this.state.away) await this.ts.release();
+      await this.tsInfo();
+      if (this.loginSkipped || r.ok) this.set({ login: null });
+      else if (r.needsLogin) this.set({ login: { ...this.state.login, url: r.url || this.state.login?.url || null, asked: true } });
+      else { this.set({ login: null }); this.fail('Could not sign in', r.error, () => this.tsSignIn()); }
+    });
+  }
+
+  async tsSignOut() {
+    await this.serial(async () => { await this.ts.logout(); await this.ts.release(); });
+    await this.tsInfo();
+  }
+
   async start() {
+    this.tsInfo();
     // The first start after an install: the engine is a separate download.
     if (!fs.existsSync(this.o.engine)) this.update('engine').then(() => { if (fs.existsSync(this.o.engine)) this.connect(); });
     return this.connect();
@@ -373,12 +470,13 @@ class Portal {
       this.netKey = this.networkKey();
       this.set(where);
       if (!where.online) return this.set({ pc: 'unreachable' });
-      if (where.away) {
-        const r = await this.ts.up((url) => this.set({ login: { url } }));
+      const through = where.away && this.useTs;
+      if (through) {
+        const r = await this.ts.up((url, qr) => this.set({ login: { url, qr } }));
         if (this.closed) return;
         if (!r.ok) {
           if (this.loginSkipped) return this.set({ pc: 'unreachable', login: null });
-          this.set({ pc: 'unreachable', login: r.needsLogin ? { url: r.url || this.state.login?.url || null } : null });
+          this.set({ pc: 'unreachable', login: r.needsLogin ? { ...this.state.login, url: r.url || this.state.login?.url || null } : null });
           if (!r.needsLogin) this.fail('Cannot connect from here', r.error, () => this.connect());
           return;
         }
@@ -390,9 +488,14 @@ class Portal {
       const known = this.lib.links[this.netKey];
       if (known) { this.measuredAt = known.at; this.set({ link: known }); }
       await this.refresh();
+      if (where.away && !through && this.state.pc !== 'on') {
+        this.fail('You are away from home', this.ts.bin ? 'Tailscale is set to never turn on. Change it in Settings, Away from home.' : 'To reach your PC from here, set up Tailscale in Settings, Away from home.', () => this.connect());
+      }
       arrived = true;
     }).then(() => (arrived ? this.measure() : undefined));
   }
+
+  get useTs() { return !!this.ts.bin && this.settings.tailscale === 'auto'; }
 
   // Called on a timer by the shell.
   async tick() {
@@ -420,12 +523,13 @@ class Portal {
   async pcOffState() {
     // Windows answers but Sunshine does not: it is still starting. Port 135 is open on every Windows PC at home.
     const [starting, nas] = await Promise.all([
-      !this.state.away && this.o.awakePort && sys.answers(this.settings.pcHost, this.o.awakePort), sys.answers(this.nas(), this.o.nasPort)]);
-    return starting ? 'starting' : nas ? 'asleep' : 'unreachable';
+      !this.state.away && this.o.awakePort && sys.answers(this.settings.pcHost, this.o.awakePort), !!this.nas() && sys.answers(this.nas(), this.o.nasPort)]);
+    // Without a helper nobody can tell "off" from "not there", but at home a wake signal is worth a try.
+    return starting ? 'starting' : nas || (!this.nas() && !this.state.away && this.settings.pcMac) ? 'asleep' : 'unreachable';
   }
 
   async info() {
-    return sys.serverInfo(this.settings.pcHost, this.o.pcPort, sys.identity(this.o.moonlightConf));
+    return sys.serverInfo(this.pcHost(), this.o.pcPort, sys.identity(this.o.moonlightConf));
   }
 
   async refresh() {
@@ -441,7 +545,7 @@ class Portal {
     }
     const wasOn = this.state.pc === 'on';
     this.set({ pc: 'on', runningId: info.currentGame });
-    if (!wasOn || this.appsStale || this.state.paired === null || Date.now() - this.appsAt > this.o.listAge) await this.loadApps(info);
+    if (!wasOn || this.appsStale || this.state.paired === null || Date.now() - this.appsAt > this.o.listAge) { await this.loadApps(info); await this.learn(); }
   }
 
   async endStream() {
@@ -509,9 +613,9 @@ class Portal {
   async loadApps(info) {
     const tls = sys.identity(this.o.moonlightConf);
     // Asking Sunshine takes milliseconds. Moonlight's own list can hang, so it is only the fallback.
-    let apps = tls && info?.httpsPort ? await sys.appList(this.settings.pcHost, info.httpsPort, tls) : null;
+    let apps = tls && info?.httpsPort ? await sys.appList(this.pcHost(), info.httpsPort, tls) : null;
     if (!apps) {
-      const r = await this.moonlightRun(['list', '--csv', this.settings.pcHost], { timeout: 45000 });
+      const r = await this.moonlightRun(['list', '--csv', this.pcHost()], { timeout: 45000 });
       apps = sys.parseAppList(r.out);
       if (!apps) {
         if (/not been paired/i.test(r.err + r.out)) return this.set({ paired: false });
@@ -525,7 +629,7 @@ class Portal {
     await sys.each(apps, async (app) => {
       if (app.art && fs.existsSync(fileURLToPath(app.art))) return;
       const file = path.join(this.o.dir, 'art', `${app.id}.img`);
-      const have = fs.existsSync(file) || (tls && info?.httpsPort && (await sys.boxArt(this.settings.pcHost, info.httpsPort, tls, app.id, file)));
+      const have = fs.existsSync(file) || (tls && info?.httpsPort && (await sys.boxArt(this.pcHost(), info.httpsPort, tls, app.id, file)));
       app.art = have ? pathToFileURL(file).href : null;
     });
     this.lib.apps = apps;
@@ -537,6 +641,7 @@ class Portal {
   nas() { return this.state.away ? this.settings.nasAway : this.settings.nasHome; }
 
   async loadPictures() {
+    if (!this.nas()) return;
     const meta = await sys.library(this.nas(), this.o.nasPort);
     if (!Object.keys(meta).length) return;
     this.lib.meta = meta;
@@ -563,7 +668,7 @@ class Portal {
   }
 
   measure() {
-    if (this.state.external || !this.state.online || this.missing || this.closed) return undefined;
+    if (this.state.external || !this.state.online || this.missing || this.closed || !this.nas()) return undefined;
     return (this.testing ||= this.test().finally(() => { this.testing = null; }));
   }
 
@@ -601,7 +706,7 @@ class Portal {
   saveSettings(next) {
     for (const k of Object.keys(DEFAULTS)) {
       if (next[k] === undefined) continue;
-      if (!VALID[k].test(next[k])) return { ok: false, key: k };
+      if (!valid(k, String(next[k]))) return { ok: false, key: k };
     }
     const changedPc = next.pcHost && next.pcHost !== this.settings.pcHost;
     for (const k of Object.keys(DEFAULTS)) if (next[k] !== undefined) this.settings[k] = next[k];
@@ -624,7 +729,7 @@ class Portal {
     if (this.state.external || this.missing) return;
     const pin = String(randomInt(0, 10000)).padStart(4, '0');
     this.set({ pairing: { pin }, external: true, error: null });
-    const r = await this.moonlightRun(['pair', this.settings.pcHost, '--pin', pin], { timeout: 180000, onChild: (c) => { this.moonlight = c; } });
+    const r = await this.moonlightRun(['pair', this.pcHost(), '--pin', pin], { timeout: 180000, onChild: (c) => { this.moonlight = c; } });
     this.moonlight = null;
     this.set({ external: false });
     this.o.onFocus();
@@ -647,7 +752,7 @@ class Portal {
     if (this.cancelled) return this.set({ busy: null });
     if (!this.state.online) return this.fail('No network', 'Connect to Wi-Fi and try again.', () => this.play(appId));
 
-    if (this.state.away && (await this.ts.status()).state !== 'Running') {
+    if (this.state.away && this.useTs && (await this.ts.status()).state !== 'Running') {
       return this.fail('Not connected to home', 'Tailscale is off. Try again to connect.', () => this.connect());
     }
     let info = await this.info();
@@ -685,7 +790,7 @@ class Portal {
     let r;
     do { // again with other picture settings when the menu asked for that
       this.after = null;
-      r = await this.moonlightRun(sys.streamArgs(this.settings.pcHost, real.name, mode(), this.lib.stats, this.lib.swap), { onText: this.follow(real.name), onChild: (c) => { this.moonlight = c; } });
+      r = await this.moonlightRun(sys.streamArgs(this.pcHost(), real.name, mode(), this.lib.stats, this.lib.swap), { onText: this.follow(real.name), onChild: (c) => { this.moonlight = c; } });
       clearTimeout(this.leaving);
       this.moonlight = null;
       if (this.after === 'again' && !this.closed) {
@@ -747,7 +852,7 @@ class Portal {
           sentOnce = true;
         } catch {
           if (!sentOnce) {
-            this.fail('Could not wake the PC', this.state.away ? 'The helper on the NAS did not answer.' : 'The wake signal could not be sent.', again);
+            this.fail('Could not wake the PC', !this.state.away ? 'The wake signal could not be sent. Is its MAC address in Settings?' : this.nas() ? 'The helper at home did not answer.' : 'Only a helper at home can wake it from here. See the README on GitHub.', again);
             return null;
           }
         }
@@ -774,6 +879,7 @@ class Portal {
       const subnet = /^(\d+\.){3}\d+$/.test(host) ? [[host.replace(/\d+$/, '255'), 9]] : [];
       return sys.wakeLocal(this.settings.pcMac, this.o.wakeTargets || [['255.255.255.255', 9], ...subnet]);
     }
+    if (!this.settings.nasAway) throw new Error('no helper');
     const r = await sys.request(`http://${this.settings.nasAway}:${this.o.nasPort}/wake`, { method: 'POST', timeout: 5000 });
     if (r.status !== 200 && r.status !== 429) throw new Error('helper refused');
   }
@@ -783,8 +889,8 @@ class Portal {
     let info = await this.info();
     const tls = sys.identity(this.o.moonlightConf);
     if (info?.currentGame) {
-      if (tls && info.httpsPort) await sys.closeApp(this.settings.pcHost, info.httpsPort, tls);
-      else await this.moonlightRun(['quit', this.settings.pcHost], { timeout: 8000 });
+      if (tls && info.httpsPort) await sys.closeApp(this.pcHost(), info.httpsPort, tls);
+      else await this.moonlightRun(['quit', this.pcHost()], { timeout: 8000 });
     }
     for (const end = Date.now() + this.o.closeTimeout; !this.closed; await sys.sleep(Math.min(500, this.o.pollMs))) {
       info = await this.info();
@@ -819,7 +925,7 @@ class Portal {
       await this.closeRunning();
       info = await this.info();
     }
-    if (!info || !tls || !(await sys.launch(this.settings.pcHost, info.httpsPort, tls, this.powerApp.id))) {
+    if (!info || !tls || !(await sys.launch(this.pcHost(), info.httpsPort, tls, this.powerApp.id))) {
       return done('Could not shut down the PC', 'Sunshine did not accept it. Try again in a moment.');
     }
     const until = Date.now() + this.o.powerOffTimeout;

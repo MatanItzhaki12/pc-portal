@@ -3,8 +3,11 @@
 ![PC Portal](docs/logo.png)
 
 Play your PC on the Steam Deck, at home and away. The streaming is done by an engine built from
-[Moonlight](https://github.com/moonlight-stream/moonlight-qt), which the app downloads by itself: nothing else to install.
-The PC needs [Sunshine](https://github.com/LizardByte/Sunshine). A small helper runs on the NAS.
+[Moonlight](https://github.com/moonlight-stream/moonlight-qt), which the app downloads by itself.
+
+You need a Windows PC with [Sunshine](https://github.com/LizardByte/Sunshine) and a Steam Deck. That is all at home.
+Optional: [Tailscale](#away-from-home) to play from anywhere, and a [helper](#helper-at-home-optional) on a NAS or another
+computer that is always on.
 
 ## Install on the Deck
 
@@ -21,14 +24,37 @@ In Desktop Mode, Steam: Add a Non-Steam Game, then set
 
 Always start `pc-portal.sh`, not the `pc-portal` binary: the script updates the app and puts Tailscale back after a crash.
 
-## Settings
+## First start
 
-`~/.config/pc-portal/settings.json`, or the Settings page (except `routerMac`):
+PC Portal looks for PCs with Sunshine in your network. Choose yours, then type the PIN it shows on Sunshine's PIN page.
+The games are the ones in Sunshine's own list.
 
-    {"pcHost": "192.0.2.10", "pcMac": "02:00:00:00:00:10", "nasHome": "192.0.2.5",
-     "nasAway": "192.0.2.105", "routerMac": "02:00:00:00:00:01", "location": "auto"}
+Everything can be changed in Settings. It is stored in `~/.config/pc-portal/settings.json`, where only `pcHost` is needed:
 
-`routerMac` is your home router's. Without it, "home" means the NAS helper answers at `nasHome`.
+| Key | What it is |
+| --- | --- |
+| `pcHost` | Your PC's address at home. Give the PC a fixed one in your router. |
+| `pcMac` | For waking the PC. Found by itself once the PC has answered at home. |
+| `pcAway` | Your PC's address in Tailscale, if it has one. |
+| `nasHome`, `nasAway` | The helper's address at home and in Tailscale. |
+| `routerMac` | Your router, if PC Portal should not find out by itself what "home" is. |
+| `location` | `auto`, `home` or `away`. |
+| `tailscale` | `auto`, or `off` to never turn it on. |
+
+## Away from home
+
+Tailscale is not part of the download. Settings, Away from home, Set up Tailscale adds it as an extension: it takes the
+newest version from Tailscale's own server, checks its SHA-256 and installs it to `/opt/pc-portal-tailscale` with a service
+of its own. That needs the Deck's password once, so set one in Desktop Mode first; PC Portal passes it to `sudo` and does not
+keep it. Then scan the QR code with your phone to sign in. The same place updates and removes it. If the Deck already has
+Tailscale, that one is used and never changed.
+
+Then give the Deck a way to your PC:
+
+- Install Tailscale on the PC too, and enter the PC's Tailscale address in Settings, or
+- let a device at home that runs Tailscale advertise a /32 route to the PC (approve it in the admin page).
+
+PC Portal turns Tailscale on when you are away, and back to how it was when it closes.
 
 ## Menu while playing
 
@@ -57,14 +83,12 @@ A pairing made with the Moonlight Flatpak is taken over.
 Add an application named `PC Portal Shut Down` in Sunshine with the command
 `C:\Windows\System32\shutdown.exe /s /t 0`. The app hides it from the games and uses it for the button.
 
-## NAS helper
+## Helper at home (optional)
 
-The Rescan button sends `POST /rescan`, and the helper only remembers the time. A script of your own that knows the PC reads
-it with `GET /rescan`, updates Sunshine's list and writes `library/rescan.json`:
-`{"asked": <that time>, "done": true, "added": [], "removed": []}`, or a `note` to show instead.
-
-Unpack `pc-portal-nas-helper-<version>.tar.gz` on the NAS, copy `.env.example` to `.env`, fill it in and run
-`docker compose up -d`. It listens on the two addresses given, port 47900.
+A small Python program for a NAS or another computer that is always on. It adds a speed test, so Auto fits the picture to
+your connection, and it wakes the PC while you are away. Unpack `pc-portal-nas-helper-<version>.tar.gz` there, copy
+`.env.example` to `.env`, fill it in and run `docker compose up -d`. It listens on the two addresses given, port 47900.
+Enter both in Settings, Helper at home.
 
 Optional: a `library` folder beside `compose.yaml` gives games a background, a title logo and launchers. Pictures are
 named `<16 hex digits>.jpg` or `<number>.png`. Apps with the same `title` share one tile, and the app asks which one to start:
@@ -74,8 +98,10 @@ named `<16 hex digits>.jpg` or `<number>.png`. Apps with the same `title` share 
 
 `pad` is `full`, `partial` or `mouse`.
 
-Away from home the NAS must advertise, and have approved, a /32 route to the PC
-(a /32 does not clash with other houses that use the same subnet).
+The Rescan button sends `POST /rescan`, and the helper only remembers the time. A script of your own that knows the PC can read
+it with `GET /rescan`, update Sunshine's list and write `library/rescan.json`:
+`{"asked": <that time>, "done": true, "added": [], "removed": []}`, or a `note` to show instead. Without a helper the button
+reads Sunshine's list again.
 
 ## Releases
 

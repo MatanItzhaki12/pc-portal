@@ -1,6 +1,7 @@
 'use strict';
 // Everything that touches the outside world. Commands always use argument lists, never a shell.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const http = require('http');
 const https = require('https');
@@ -23,17 +24,18 @@ function cleanEnv() {
 }
 
 // Start a command. Resolves {code, out, err}; code is -1 if it could not start, -2 on timeout.
-function run(file, args, { timeout = 0, onText, onChild, env = {} } = {}) {
+function run(file, args, { timeout = 0, onText, onChild, env = {}, input } = {}) {
   return new Promise((resolve) => {
     let out = '';
     let err = '';
     let timedOut = false;
     let child;
     try {
-      child = spawn(file, args, { env: { ...cleanEnv(), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(file, args, { env: { ...cleanEnv(), ...env }, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     } catch (e) {
       return resolve({ code: -1, out, err: e.message });
     }
+    if (input !== undefined) { child.stdin.on('error', () => {}); child.stdin.end(input); }
     onChild?.(child);
     const timer = timeout ? setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeout) : null;
     const keep = (s, d) => (s + d).slice(-200000);
@@ -201,10 +203,10 @@ function identity(confFile) {
   return cert && key ? { cert, key } : null;
 }
 
-async function serverInfo(host, port, tls) {
+async function serverInfo(host, port, tls, timeout = 2000) {
   try {
     const q = '/serverinfo?uniqueid=0123456789ABCDEF';
-    const r = await request(`http://${host}:${port}${q}`, { timeout: 2000 });
+    const r = await request(`http://${host}:${port}${q}`, { timeout });
     let xml = String(r.body);
     if (r.status !== 200 || !xml.includes('<root')) return null;
     const httpsPort = tag(xml, 'HttpsPort');
@@ -214,7 +216,7 @@ async function serverInfo(host, port, tls) {
         if (s.status === 200 && String(s.body).includes('<currentgame>')) xml = String(s.body);
       } catch { /* the plain answer is enough */ }
     }
-    return { httpsPort: Number(httpsPort) || null, currentGame: Number(tag(xml, 'currentgame')) || 0 };
+    return { name: tag(xml, 'hostname') || '', httpsPort: Number(httpsPort) || null, currentGame: Number(tag(xml, 'currentgame')) || 0 };
   } catch {
     return null;
   }
@@ -282,6 +284,20 @@ async function closeApp(host, httpsPort, tls) {
 async function each(items, fn, atOnce = 4) {
   const rest = [...items];
   await Promise.all(Array.from({ length: atOnce }, async () => { while (rest.length) await fn(rest.shift()); }));
+}
+
+// Every PC with Sunshine in this network: [{host, name}].
+async function findPcs(port, proc, hosts) {
+  const found = [];
+  if (!hosts) {
+    const own = (os.networkInterfaces()[defaultRoute(proc)?.iface] || []).find((a) => a.family === 'IPv4')?.address;
+    hosts = own ? Array.from({ length: 254 }, (_, i) => own.replace(/\d+$/, i + 1)) : [];
+  }
+  await each(hosts, async (host) => {
+    const info = await serverInfo(host, port, null, 1000);
+    if (info) found.push({ host, name: info.name || host });
+  }, 64);
+  return found;
 }
 
 // ---- Moonlight ----
@@ -390,6 +406,6 @@ async function picture(host, port, name, file) {
 
 module.exports = {
   wifiBand, library, picture, rescan, closeApp, each,
-  OLD_MOONLIGHT, IDENTITY, NAS_PORT, sleep, run, request, defaultRoute, gatewayMac, answers, ping, measure, magicPacket, wakeLocal,
+  OLD_MOONLIGHT, IDENTITY, NAS_PORT, sleep, run, request, defaultRoute, gatewayMac, arpMac, findPcs, answers, ping, measure, magicPacket, wakeLocal,
   identity, serverInfo, appList, launch, parseAppXml, boxArt, parseAppList, streamArgs, battery, wifiBars, read,
 };
