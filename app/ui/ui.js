@@ -13,21 +13,22 @@ let selected = null; // title of the game the portal shows
 let picked = false; // the user chose it, so a list that loads later must not move it
 let filter = 'all';
 let query = '';
-let local = null; // overlay owned by the UI: {type: 'exit' | 'keypad' | 'search' | 'launcher' | 'switch' | 'stop'}
+let local = null; // overlay owned by the UI: {type: 'exit' | 'keypad' | 'search' | 'launcher' | 'switch' | 'stop' | 'hide'}
 let overlayKey = '';
 let focused = null;
 let lastRunning = 0;
 const place = {}; // tab -> what had the focus there
 
 const TABS = ['play', 'library', 'pc', 'settings'];
+let cameFrom = 'play'; // the tab behind a game's page
 const RECENT = 12;
 const FIELDS = [
   ['pcHost', 'PC address'], ['pcMac', 'PC MAC address'], ['nasHome', 'NAS address at home'], ['nasAway', 'NAS address away'],
 ];
-const MODES = ['auto', 'quality', 'balanced', 'performance'];
+const MODES = { auto: 'Auto', quality: 'Quality', balanced: 'Balanced', performance: 'Fast' };
 // What a button can do here, and how each button is called on the Deck.
 const ACTIONS = [['a', 'Select'], ['b', 'Back'], ['x', 'Search, close game'], ['y', 'Favourite, test again'], ['lb', 'Tab to the left'], ['rb', 'Tab to the right'],
-  ['lt', 'Lower picture, skip back'], ['rt', 'Higher picture, skip ahead'], ['start', 'Open Settings']];
+  ['lt', 'Skip back'], ['rt', 'Skip ahead'], ['start', 'Open Settings']];
 const BUTTONS = { 0: 'A', 1: 'B', 2: 'X', 3: 'Y', 4: 'L1', 5: 'R1', 6: 'L2', 7: 'R2', 8: 'View', 9: 'Menu', 10: 'L3', 11: 'R3' };
 const COMBOS = { 'start+select': 'View and Menu', 'l3+r3': 'L3 and R3', 'select+r1': 'View and R1' };
 const keyName = (action) => BUTTONS[state?.buttons?.[action]] || '?';
@@ -53,6 +54,7 @@ function focus(e, quiet) {
   if (e.classList.contains('capsule')) select(e.dataset.title);
   if (e.closest('#shelf, #grid, #rows')) e.scrollIntoView({ inline: 'nearest', block: 'nearest' });
   if (e.dataset.top) $('#rows').scrollTop = 0; // show the first heading too
+  if (tab === 'game') drawScene(); // the portal notices
 }
 
 function ensureFocus() {
@@ -84,10 +86,8 @@ function move(dx, dy) {
     if (score < bestScore) { best = e; bestScore = score; }
   }
   if (tab === 'play' && $('#overlay').hidden) {
-    if (dy < 0 && focused.closest('#shelf')) best = $('#modes .on');
-    if (dy < 0 && focused.closest('#modes')) best = $('#play');
-    if (dy > 0 && focused.closest('.actions')) best = $('#modes .on');
-    if (dy > 0 && focused.closest('#modes')) best = $('#shelf .selected') || $('#shelf .capsule');
+    if (dy < 0 && focused.closest('#shelf')) best = $('#play');
+    if (dy > 0 && focused.closest('.actions')) best = $('#shelf .selected') || $('#shelf .capsule');
   }
   if (best) focus(best);
 }
@@ -108,6 +108,8 @@ function select(title) {
   if (selected === title) return;
   selected = title;
   drawPlay();
+  if (tab === 'game') drawGame();
+  drawScene();
   drawHints();
 }
 
@@ -130,14 +132,63 @@ function drawPlay() {
   $('#title').textContent = g.title;
   $('#title').classList.toggle('long', g.title.length > 34);
   $('#status').textContent = statusLine(g);
-  $('#play').textContent = state.paired === false ? 'Pair with PC' : g.running ? 'Resume' : state.pc === 'asleep' ? 'Wake + play' : 'Play';
+  $('#play').textContent = verb(g);
   $('#stop').hidden = !g.running;
-  $('#launcher').hidden = g.launchers.length < 2 || g.running;
-  $('#launcher').textContent = g.launcherChosen ? g.launchers.find((l) => l.id === g.id).name : 'Choose launcher';
   document.querySelectorAll('#shelf .capsule').forEach((c) => c.classList.toggle('selected', c.dataset.title === g.title));
 }
 
-function capsule(g) {
+const verb = (g) => (state.paired === false ? 'Pair with PC' : g.running ? 'Resume' : state.pc === 'asleep' ? 'Wake + play' : 'Play');
+
+function day(time) {
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(time).setHours(0, 0, 0, 0)) / 864e5);
+  return days < 1 ? 'today' : days === 1 ? 'yesterday' : days < 7 ? `${days} days ago` : new Date(time).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+function openGame() {
+  cameFrom = TABS.includes(tab) ? tab : cameFrom;
+  delete place.game;
+  go('game');
+}
+
+// A list of rows with a label and a value, rebuilt without losing the place.
+function rows(box, children) {
+  const at = focused && box.contains(focused) ? focused.dataset.row : null;
+  const scroll = box.scrollTop;
+  box.replaceChildren(...children);
+  box.scrollTop = scroll;
+  if (at && $('#overlay').hidden) focus(box.querySelector(`[data-row="${at}"]`), true);
+}
+function rowItem([id, label, value, run], i) {
+  const b = el('button', { className: 'row-item', onclick: run }, el('span', { textContent: label }), el('strong', { textContent: value }));
+  b.dataset.focus = '1';
+  b.dataset.row = id;
+  b.style.setProperty('--i', Math.min(i, 9));
+  return b;
+}
+
+// The page of one game: its picture, what you can set for it, and a portal to press.
+function drawGame() {
+  const g = current();
+  const key = g.logo || g.title;
+  if ($('#logo').dataset.key !== key) {
+    $('#logo').dataset.key = key;
+    $('#logo').replaceChildren(g.logo ? el('img', { src: g.logo, alt: g.title }) : el('h1', { textContent: g.title, className: g.title.length > 24 ? 'long' : '' }));
+  }
+  $('#facts').textContent = [g.last ? `Played ${day(g.last)}` : 'Not played here yet', hours(g.minutes), { full: 'controller', partial: 'some controller support', mouse: 'needs the mouse' }[g.pad]].filter(Boolean).join(', ');
+  const ask = (type) => () => { local = { type }; render(); };
+  const order = [null, ...Object.keys(MODES)];
+  rows($('#options'), [
+    ...(g.running ? [['stop', 'Close game', 'Running', ask('stop')]] : []),
+    ...(g.launchers.length > 1 && !g.running ? [['launcher', 'Launcher', g.launcherChosen ? g.launchers.find((l) => l.id === g.id).name : 'Choose', () => { local = { type: 'launcher', only: true }; render(); }]] : []),
+    ['picture', 'Picture', g.mode ? MODES[g.mode] : `Usual (${MODES[state.mode]})`, () => send('mode', { title: g.title, mode: order[(order.indexOf(g.mode) + 1) % order.length] })],
+    ['favourite', 'Favourite', g.favourite ? 'Yes' : 'No', () => send('favourite', g.title)],
+    ['hide', 'Remove from this list', '', ask('hide')],
+  ].map(rowItem));
+  $('#portal span').textContent = verb(g);
+  $('#ready').textContent = g.running || state.pc !== 'on' ? statusLine(g) : state.words[g.mode || state.mode];
+}
+
+function capsule(g, i) {
   const b = el('button', { className: 'capsule art', ariaLabel: g.title });
   b.dataset.focus = '1';
   b.dataset.title = g.title;
@@ -145,7 +196,8 @@ function capsule(g) {
   if (!g.art) b.append(el('span', { className: 'name', textContent: g.title }));
   if (g.running) b.append(el('i', { className: 'tag', textContent: 'Running' }));
   if (g.favourite) b.append(el('span', { className: 'star', innerHTML: STAR }));
-  b.onclick = () => { focus(b, true); play(); };
+  b.style.setProperty('--i', Math.min(i, 14));
+  b.onclick = () => { focus(b, true); sound('enter'); openGame(); };
   return b;
 }
 
@@ -185,10 +237,9 @@ function surprise() {
   const games = found().filter((g) => g.title !== selected);
   if (!games.length) return;
   const g = games[Math.floor(Math.random() * games.length)];
-  place.play = '#play';
-  go('play');
   select(g.title);
-  sound('open');
+  sound('enter');
+  openGame();
 }
 
 function drawLibrary() {
@@ -257,7 +308,9 @@ function drawSettings() {
       ['update', 'PC Portal', state.update ? `${state.update} ready, restart` : u.app || state.version, () => (state.update ? send('restart') : send('update', 'app'))],
       ['engine', 'Moonlight engine', u.engine || state.engine || 'Missing', () => send('update', 'engine')],
     ]],
+    ...(state.hidden.length ? [['Removed games', state.hidden.map((title) => [`hidden-${title}`, title, 'Bring back', () => send('hide', title)])]] : []),
     ['Sound and picture', [
+      ['picture', 'Picture for all games', MODES[state.mode], () => { const all = Object.keys(MODES); send('mode', { mode: all[(all.indexOf(state.mode) + 1) % all.length] }); }],
       ['stats', 'Show stats while playing', word(state.stats), flip('stats')],
       ['sounds', 'Menu sounds', word(state.sounds), flip('sounds')],
       ['calm', 'Fewer animations', word(state.calm), flip('calm')],
@@ -272,21 +325,15 @@ function drawSettings() {
       ['exit', 'Close PC Portal', '', () => { local = { type: 'exit' }; render(); }],
     ]],
   ];
-  const at = focused?.closest('#rows') ? focused.dataset.row : null;
-  const scroll = $('#rows').scrollTop;
-  $('#rows').replaceChildren(...groups.flatMap(([name, items], n) => [el('h3', { textContent: name }), ...items.map(([id, label, value, run], i) => {
-    const b = el('button', { className: 'row-item', onclick: run }, el('span', { textContent: label }), el('strong', { textContent: value }));
-    b.dataset.focus = '1';
-    b.dataset.row = id;
+  rows($('#rows'), groups.flatMap(([name, items], n) => [el('h3', { textContent: name }), ...items.map((item, i) => {
+    const b = rowItem(item, i);
     if (!n && !i) b.dataset.top = '1';
     return b;
   })]));
-  $('#rows').scrollTop = scroll;
-  if (at && $('#overlay').hidden) focus($(`#rows [data-row="${at}"]`), true);
 }
 
 function drawTop() {
-  document.querySelectorAll('[data-tab-to]').forEach((b) => b.classList.toggle('on', b.dataset.tabTo === tab));
+  document.querySelectorAll('[data-tab-to]').forEach((b) => b.classList.toggle('on', b.dataset.tabTo === (tab === 'game' ? cameFrom : tab)));
   const pc = { checking: ['Looking for PC', 'asleep'], on: ['PC on', ''], asleep: ['PC off', 'asleep'], starting: ['PC starting', 'asleep'], waking: ['PC waking', 'asleep'], unreachable: ['PC unreachable', 'bad'], setup: ['Not set up', 'bad'] }[state.pc];
   $('#pc').className = `stat ${pc[1]}`;
   $('#pc').replaceChildren(el('i'), pc[0]);
@@ -303,24 +350,27 @@ function drawTop() {
   } else $('#battery').replaceChildren();
 }
 
-function drawModes() {
-  document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === state.mode));
-  $('#words').textContent = state.measuring ? 'Testing the connection' : `${state.plan.words}${state.link ? `, ${Math.max(1, Math.round(state.link.delayMs))} ms delay` : ''}`;
+function drawWords() {
+  $('#words').textContent = state.measuring ? 'Testing the connection' : `${state.words[current().mode || state.mode]}${state.link ? `, ${Math.max(1, Math.round(state.link.delayMs))} ms delay` : ''}`;
 }
 
 // ---- actions ----
 
+let entering;
 function go(to) {
   if (tab === to) return;
   tab = to;
   document.body.dataset.tab = to;
-  for (const t of TABS) $(`#page-${t}`).hidden = t !== to;
+  for (const t of [...TABS, 'game']) $(`#page-${t}`).hidden = t !== to;
   const page = $(`#page-${to}`);
   page.classList.remove('enter');
   void page.offsetWidth; // restarts the animation
   page.classList.add('enter');
+  clearTimeout(entering);
+  entering = setTimeout(() => page.classList.remove('enter'), 700); // or every redraw would play it again
   focused = null;
   sound('move');
+  Scene.warm(state.games.slice(0, RECENT).map((g) => g.hero || g.art));
   render();
 }
 
@@ -376,11 +426,13 @@ function overlayContent() {
     const g = current();
     return ['launcher', [h2(g.title), p('Which launcher? Your pick is remembered.'), el('div', { className: 'choices' }, ...g.launchers.map((l) => {
       const on = g.launcherChosen && l.id === g.id;
-      const c = button(l.name, () => { closeLocal(); play(l.id); }, on);
+      const c = button(l.name, () => { const { only } = local; closeLocal(); if (only) send('launcher', { title: g.title, app: l.app }); else play(l.id); }, on);
       if (on) c.append(el('span', { textContent: 'Used last' }));
       return c;
     }))]];
   }
+  if (local?.type === 'hide') return ['hide', [h2(`Remove ${current().title}?`), p('It leaves this list and stays installed on your PC. You can bring it back in Settings.'),
+    row(button('Keep it', closeLocal, true), button('Remove', () => { const { title } = current(); local = null; go(cameFrom); send('hide', title); }))]];
   if (local?.type === 'switch') {
     const running = state.games.find((g) => g.running)?.title || 'Another game';
     return ['switch', [h2(`Close ${running}?`), p(`It is still running on your PC. Save in the game first, because anything unsaved is lost when ${current().title} takes over.`),
@@ -468,8 +520,9 @@ function drawHints() {
   else if (!$('#overlay').hidden) hints = [hint('A', 'Select'), hint('B', 'Back'), ...(['keypad', 'search'].includes(local?.type) ? [hint('X', 'Delete')] : [])];
   else if (tab === 'pc') hints = [hint('A', 'Select'), hint('Y', 'Test again'), hint('B', 'Back')];
   else if (tab === 'settings') hints = [hint('A', 'Change'), hint('B', 'Back')];
-  else if (tab === 'library') hints = [hint('A', 'Play'), hint('X', 'Search'), hint('Y', g.favourite ? 'Remove favourite' : 'Favourite'), hint('L2 R2', 'Skip'), hint('B', 'Back')];
-  else hints = [hint('A', 'Select'), ...(g.running ? [hint('X', 'Close game')] : g.launchers.length > 1 ? [hint('X', 'Launcher')] : []), hint('Y', g.favourite ? 'Remove favourite' : 'Favourite'), hint('L2 R2', 'Picture'), hint('B', 'Exit')];
+  else if (tab === 'game') hints = [hint('A', 'Select'), ...(g.running ? [hint('X', 'Close game')] : []), hint('Y', g.favourite ? 'Remove favourite' : 'Favourite'), hint('B', 'Back')];
+  else if (tab === 'library') hints = [hint('A', 'Open'), hint('X', 'Search'), hint('Y', g.favourite ? 'Remove favourite' : 'Favourite'), hint('L2 R2', 'Skip'), hint('B', 'Back')];
+  else hints = [hint('A', 'Select'), ...(g.running ? [hint('X', 'Close game')] : []), hint('Y', g.favourite ? 'Remove favourite' : 'Favourite'), hint('L2 R2', 'Skip'), hint('B', 'Exit')];
   $('#hints').replaceChildren(...hints);
 }
 
@@ -484,7 +537,7 @@ function render() {
     if (running) { selected = running.title; $('#shelf').scrollLeft = 0; }
   }
   drawTop();
-  if (tab === 'play') { drawShelf(); drawModes(); } else if (tab === 'library') drawLibrary(); else if (tab === 'pc') drawPc(); else drawSettings();
+  if (tab === 'play') { drawShelf(); drawWords(); } else if (tab === 'game') drawGame(); else if (tab === 'library') drawLibrary(); else if (tab === 'pc') drawPc(); else drawSettings();
   drawPlay();
   drawOverlay();
   drawScene();
@@ -499,12 +552,13 @@ function drawScene() {
   document.body.classList.toggle('busy', !!b);
   if (b) {
     const kind = { waking: 'wake', stopping: 'close', poweroff: 'off' }[b.kind] || (b.connected ? 'arrive' : 'connect');
-    Scene.show({ kind, progress: b.progress ?? (state.measuring ? 0.2 : 0.1) });
+    const game = [...state.games, ...state.screens].find((t) => t.launchers.some((l) => l.app === b.name)) || (b.kind === 'stopping' ? g : null);
+    Scene.show({ kind, progress: b.progress ?? (state.measuring ? 0.2 : 0.1), image: game && (game.hero || game.art) });
     if (kind !== 'arrive') restAt = 0;
     else restAt ||= performance.now() + 2500; // then the GPU belongs to the game
   } else {
     restAt = 0;
-    Scene.show({ kind: 'room', image: g.hero || g.art, pcSide: g.running, blank: tab !== 'play', open: ['asleep', 'unreachable', 'setup'].includes(state.pc) ? 0 : 1 });
+    Scene.show({ kind: tab === 'game' ? 'game' : 'room', hot: focused?.id === 'portal', image: g.hero || g.art, pcSide: g.running, blank: !['play', 'game'].includes(tab), open: ['asleep', 'unreachable', 'setup'].includes(state.pc) ? 0 : 1 });
   }
 }
 let restAt = 0;
@@ -519,14 +573,10 @@ function back() {
   if (state.login) return send('cancel');
   if (state.paired === false && !$('#overlay').hidden) { dismissedPair = true; return render(); }
   if (tab === 'library' && query) { query = ''; return render(); }
+  if (tab === 'game') return go(cameFrom);
   if (tab !== 'play') return go('play');
   local = { type: 'exit' };
   render();
-}
-
-function cycleMode(step) {
-  // From fast up to auto, the trigger on the right asks for more.
-  send('mode', MODES[Math.max(0, Math.min(MODES.length - 1, MODES.indexOf(state.mode) - step))]);
 }
 
 function act(action) {
@@ -545,18 +595,16 @@ function act(action) {
     else if (local?.type === 'search') { query = query.slice(0, -1); render(); }
     else if (open) return;
     else if (tab === 'library') openSearch();
-    else if (tab === 'play' && current().running) { local = { type: 'stop' }; render(); }
-    else if (tab === 'play' && current().launchers.length > 1) { local = { type: 'launcher' }; render(); }
+    else if (['play', 'game'].includes(tab) && current().running) { local = { type: 'stop' }; render(); }
   } else if (open) return;
   else if (action === 'y') { if (tab === 'pc') send('retest'); else send('favourite', current().title); }
-  else if (action === 'lb' || action === 'rb') go(TABS[Math.max(0, Math.min(TABS.length - 1, TABS.indexOf(tab) + (action === 'rb' ? 1 : -1)))]);
+  else if (action === 'lb' || action === 'rb') go(TABS[Math.max(0, Math.min(TABS.length - 1, TABS.indexOf(tab === 'game' ? cameFrom : tab) + (action === 'rb' ? 1 : -1)))]);
   else if (action === 'lt' || action === 'rt') {
     const step = action === 'rt' ? 1 : -1;
-    if (tab === 'play') cycleMode(step);
-    else if (tab === 'library') { // two rows at a time
-      const all = [...document.querySelectorAll('#grid .capsule')];
-      if (all.length) focus(all[Math.max(0, Math.min(all.length - 1, all.indexOf(focused) + step * 14))]);
-    }
+    const jump = { play: 5, library: 14 }[tab]; // in the library that is two rows
+    const all = jump ? [...document.querySelectorAll(tab === 'play' ? '#shelf .capsule' : '#grid .capsule')] : [];
+    const at = all.includes(focused) ? focused : all.find((c) => c.dataset.title === selected);
+    if (all.length) focus(all[Math.max(0, Math.min(all.length - 1, all.indexOf(at) + step * jump))]);
   } else if (action === 'start') go(tab === 'settings' ? 'play' : 'settings');
 }
 
@@ -594,7 +642,7 @@ function poll() {
   if (down.size) lastInput = now;
   const idle = now - lastInput > 20000 && !state?.busy; // rest the scene to save battery
   document.body.classList.toggle('idle', idle);
-  Scene.run(!idle && !document.hidden && !state?.calm && (state?.busy ? !restAt || now < restAt : tab === 'play'));
+  Scene.run(!idle && !document.hidden && !state?.calm && (state?.busy ? !restAt || now < restAt : ['play', 'game'].includes(tab)));
   for (const action of held.keys()) if (!down.has(action)) held.delete(action);
   for (const action of down) {
     const next = held.get(action);
@@ -627,17 +675,20 @@ addEventListener('keydown', (e) => {
 });
 
 $('#play').onclick = () => play();
-$('#launcher').onclick = () => { local = { type: 'launcher' }; render(); };
+$('#more').onclick = openGame;
+$('#portal').onclick = () => play();
+$('#portal').dataset.first = '1';
 $('#stop').onclick = () => { local = { type: 'stop' }; render(); };
 document.querySelectorAll('[data-tab-to]').forEach((b) => { b.onclick = () => go(b.dataset.tabTo); });
-document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => send('mode', b.dataset.mode); });
 $('#play').dataset.first = '1';
 
 Scene.attach($('#scene'));
 const clock = () => { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }); };
 clock();
 setInterval(clock, 5000);
-setInterval(poll, 16);
+// While a game has the controller, all we wait for is its end.
+const look = () => { poll(); setTimeout(look, state?.external && state.busy?.connected ? 250 : 16); };
+look();
 
-window.portal.onState((s) => { state = s; render(); });
-send('ready').then((s) => { state = s; render(); });
+window.portal.onState((s) => { const back = state?.external && !s.external; state = s; render(); if (back) poll(); });
+send('ready').then((s) => { state = s; render(); Scene.warm(s.games.slice(0, RECENT).map((g) => g.hero || g.art)); });

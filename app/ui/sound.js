@@ -1,5 +1,5 @@
 'use strict';
-// Three small sounds, made here so there are no audio files. sound('move' | 'open' | 'back')
+// A few small sounds, made here so there are no audio files. sound('move' | 'enter' | 'open' | 'back')
 const sound = (() => {
   let ctx;
   const tone = (from, to, at, length, volume) => {
@@ -17,6 +17,7 @@ const sound = (() => {
   };
   const play = {
     move: () => tone(620, 560, 0, 0.05, 0.035),
+    enter: () => { tone(330, 495, 0, 0.1, 0.05); tone(495, 660, 0.07, 0.14, 0.04); },
     back: () => tone(420, 260, 0, 0.11, 0.05),
     open: () => { tone(150, 520, 0, 0.34, 0.09); tone(300, 1040, 0.05, 0.42, 0.05); },
   };

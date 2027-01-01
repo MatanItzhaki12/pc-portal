@@ -5,6 +5,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const https = require('https');
+const { execFileSync } = require('child_process');
 const dgram = require('dgram');
 
 const ROUTER = '02:00:00:00:00:01';
@@ -49,8 +51,27 @@ async function world(opts = {}) {
 
   const pc = await listen((req, res) => {
     if (!w.pcOn) return req.socket.destroy();
-    res.end(`<?xml version="1.0"?><root status_code="200"><hostname>PC</hostname><currentgame>${w.state().currentGame || 0}</currentgame></root>`);
+    res.end(`<?xml version="1.0"?><root status_code="200"><hostname>PC</hostname>${w.tls ? `<HttpsPort>${w.tls.address().port}</HttpsPort>` : ''}<currentgame>${w.state().currentGame || 0}</currentgame></root>`);
   });
+  if (opts.tls) { // Sunshine's second port, for paired devices
+    const file = (n) => path.join(dir, n);
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=t', '-keyout', file('k.pem'), '-out', file('c.pem')], { stdio: 'ignore' });
+    const [key, cert] = ['k.pem', 'c.pem'].map((n) => fs.readFileSync(file(n), 'utf8'));
+    fs.mkdirSync(file('identity/x'), { recursive: true });
+    const line = (s) => `"@ByteArray(${s.replace(/\n/g, '\\n')})"`;
+    fs.writeFileSync(file('identity/x/Moonlight.conf'), `[General]\ncertificate=${line(cert)}\nkey=${line(key)}\n`);
+    w.cancels = 0;
+    w.tls = await new Promise((resolve) => {
+      const s = https.createServer({ key, cert }, (req, res) => {
+        if (req.url.startsWith('/cancel')) {
+          w.cancels++;
+          if (!w.ignoresCancel) setTimeout(() => w.set({ currentGame: 0 }), 300); // the game takes a moment
+        }
+        const apps = w.state().apps.map(([name, id]) => `<App><AppTitle>${name}</AppTitle><ID>${id}</ID></App>`).join('');
+        res.end(`<?xml version="1.0"?><root status_code="200">${req.url.startsWith('/applist') ? apps : `<currentgame>${w.state().currentGame || 0}</currentgame>`}</root>`);
+      }).listen(0, '127.0.0.1', () => resolve(s));
+    });
+  }
   const nas = await listen((req, res) => {
     if (!w.nasUp) return req.socket.destroy();
     if (req.method === 'POST' && req.url === '/wake') {
@@ -63,6 +84,10 @@ async function world(opts = {}) {
       const file = w.libraryDir && path.join(w.libraryDir, path.basename(req.url));
       if (!file || !fs.existsSync(file)) res.statusCode = 404;
       return res.end(res.statusCode === 404 ? '' : fs.readFileSync(file));
+    }
+    if (w.slowSpeed) { // trickles, as a bad link does
+      const drip = setInterval(() => res.write(Buffer.alloc(50000, 7)), 50);
+      return res.on('close', () => clearInterval(drip));
     }
     res.end(Buffer.alloc(w.speedBytes, 7));
   });
@@ -86,7 +111,7 @@ async function world(opts = {}) {
     tsUpTimeout: 3000, tsLoginTimeout: 5000,
   };
   w.close = () => {
-    for (const s of [pc, nas]) { s.closeAllConnections(); s.close(); }
+    for (const s of [pc, nas, w.tls].filter(Boolean)) { s.closeAllConnections(); s.close(); }
     udp.close();
     fs.rmSync(dir, { recursive: true, force: true });
   };

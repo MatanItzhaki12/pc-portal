@@ -574,3 +574,78 @@ test('cancel while connecting: no error, and it does not count as played', async
   assert.deepEqual([t.p.view().error, t.p.view().busy, t.p.lib.lastPlayed['Hollow Lantern']], [null, null, undefined]);
   await t.done();
 });
+
+test('closing a game asks Sunshine, not the engine, and ends as soon as the PC says so', async () => {
+  const t = await setup({ home: true, tls: true }, (w) => w.set({ currentGame: 3 }));
+  await t.p.start();
+  assert.equal(t.p.view().runningId, 3);
+  const began = Date.now();
+  await t.p.stopGame();
+  assert.ok(Date.now() - began < 3000);
+  assert.deepEqual([t.w.cancels, t.p.view().runningId, t.p.view().error, t.p.view().busy], [1, 0, null, null]);
+  assert.equal(t.w.calls('pc-portal-engine').some((c) => c[0] === 'quit'), false);
+  // closed on the PC in the meantime: no message, nothing asked
+  t.p.state.runningId = 3;
+  await t.p.stopGame();
+  assert.deepEqual([t.w.cancels, t.p.view().error], [1, null]);
+  // a game that does not go away is said so
+  t.w.ignoresCancel = true;
+  t.w.set({ currentGame: 3 });
+  t.p.o.closeTimeout = 300;
+  await t.p.refresh();
+  await t.p.stopGame();
+  assert.equal(t.p.view().error.title, 'Could not stop the game');
+  await t.done();
+});
+
+test('a game can be hidden and brought back, has its own picture mode, and keeps its launcher', async () => {
+  const t = await setup({ home: true });
+  await t.p.start();
+  t.p.hide('Hollow Lantern');
+  const titles = (v) => v.games.map((g) => g.title);
+  assert.deepEqual([titles(new Portal(t.w.options).view()).includes('Hollow Lantern'), t.p.view().hidden], [false, ['Hollow Lantern']]);
+  t.p.hide('Hollow Lantern');
+  assert.deepEqual([titles(t.p.view()).includes('Hollow Lantern'), t.p.view().hidden], [true, []]);
+  t.p.setMode('performance', 'Hollow Lantern');
+  await t.p.play(3);
+  const rate = (c) => Number(c[c.indexOf('--bitrate') + 1]);
+  const last = () => t.w.calls('pc-portal-engine').filter((c) => c[0] === 'stream').at(-1);
+  assert.ok(rate(last()) <= 15000);
+  assert.equal(t.p.view().mode, 'auto');
+  t.p.setMode(null, 'Hollow Lantern');
+  assert.equal(t.p.view().games.find((g) => g.title === 'Hollow Lantern').mode, null);
+  t.p.chooseLauncher({ title: 'Hollow Lantern', app: 'nonsense' });
+  assert.notEqual(t.p.lib.launcher['Hollow Lantern'], 'nonsense');
+  await t.done();
+});
+
+test('Play does not wait for the speed test when this network is known', async () => {
+  const t = await setup({ home: true });
+  await t.p.start();
+  const again = new Portal({ ...t.w.options, speedWindow: 4000 });
+  t.w.slowSpeed = true;
+  const starting = again.start();
+  await until(() => again.state.measuring && again.state.pc === 'on' && again.state.link);
+  const began = Date.now();
+  await again.play(3);
+  assert.ok(Date.now() - began < 3000, `${Date.now() - began} ms`);
+  await starting;
+  assert.equal(again.view().error, null);
+  await again.shutdown();
+  await t.done();
+});
+
+test('pictures of games that are gone are deleted, and an unchanged state is not sent again', async () => {
+  const t = await setup({ home: true });
+  await t.p.start();
+  const art = path.join(t.w.options.dir, 'art');
+  fs.mkdirSync(art, { recursive: true });
+  for (const f of ['3.img', '99.img', 'aaaaaaaaaaaaaaaa.jpg', 'note.txt']) fs.writeFileSync(path.join(art, f), 'x');
+  t.p.tidy([]);
+  assert.deepEqual(fs.readdirSync(art).sort(), ['3.img', 'note.txt']);
+  const n = t.views.length;
+  t.p.set({});
+  t.p.set({});
+  assert.ok(t.views.length <= n + 1);
+  await t.done();
+});

@@ -33,18 +33,22 @@
       <p id="status"></p>
       <div class="actions">
         <button id="play" data-focus></button>
-        <button id="launcher" data-focus hidden></button>
+        <button id="more" data-focus>Options</button>
         <button id="stop" data-focus hidden>Close game</button>
-      </div>
-      <div id="modes">
-        <button data-focus data-mode="auto">Auto</button>
-        <button data-focus data-mode="quality">Quality</button>
-        <button data-focus data-mode="balanced">Balanced</button>
-        <button data-focus data-mode="performance">Fast</button>
       </div>
       <p id="words"></p>
     </div>
     <nav id="shelf"></nav>
+  </section>
+
+  <section id="page-game" hidden>
+    <div id="about">
+      <div id="logo"></div>
+      <p id="facts"></p>
+      <div id="options"></div>
+    </div>
+    <button id="portal" data-focus><span></span></button>
+    <p id="ready"></p>
   </section>
 
   <section id="page-library" hidden>

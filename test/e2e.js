@@ -98,17 +98,16 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await snap('home');
   assert.equal(await js('innerWidth + "x" + innerHeight'), '1280x800');
 
-  // Mode switch with triggers, then by moving to it
-  await press('lt');
-  await until(`document.querySelector('[data-mode=quality]').classList.contains('on')`);
-  await press('lt');
-  await until(`document.querySelector('[data-mode=balanced]').classList.contains('on')`);
-  await press('down');
-  assert.equal(await focused(), 'Balanced');
-  await press('left');
-  await press('left');
-  await press('a');
-  await until(`document.querySelector('[data-mode=auto]').classList.contains('on')`);
+  // Moving along the games changes the picture in the portal at once, without waiting for news from the app
+  const seen = await js(`(() => {
+    const real = Scene.show; const shown = []; const render0 = render;
+    Scene.show = (s) => { shown.push(s.image || ''); real(s); };
+    for (const g of state.games) select(g.title);
+    Scene.show = real;
+    return { shown, want: state.games.slice(1).map((g) => g.hero || g.art || '') };
+  })()`);
+  assert.deepEqual(seen.shown.slice(-seen.want.length), seen.want);
+  await js(`select(state.games[0].title); focus(document.querySelector('#play')); true`);
   await press('down'); // game row
   assert.equal(await js('state.games.length'), 3); // two launchers of one game are one tile, and the PC's own screens are elsewhere
   for (let i = 0; i < 8 && !(await js(`selected.startsWith('A Very Long')`)); i++) await press('right');
@@ -119,6 +118,11 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
 
   // A game with two launchers asks once, then remembers
   await press('a');
+  await until(`tab === 'game'`);
+  assert.equal(await focused(), 'Play');
+  await sleep(700);
+  await snap('game-launchers');
+  await press('a');
   await until(text('Which launcher?'));
   await snap('launcher');
   await press('down');
@@ -127,6 +131,31 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await until(`document.querySelector('#overlay').hidden`);
   assert.equal(w.calls('pc-portal-engine').filter((c) => c[0] === 'stream')[0].at(-1), 'Tidewater');
   await until(`state.games[0].title === 'Night Courier' && state.games[0].launcherChosen`);
+
+  // A game's own page: picture mode, remove and bring back
+  await js(`select('Hollow Lantern'); openGame(); true`);
+  await sleep(700);
+  await snap('game');
+  await press('left');
+  assert.ok(await js(`!!focused.closest('#options')`));
+  await js(`focus(document.querySelector('[data-row=picture]')); true`);
+  await press('a');
+  await until(`state.games.find((g) => g.title === 'Hollow Lantern').mode === 'auto'`);
+  await press('a');
+  await until(`state.games.find((g) => g.title === 'Hollow Lantern').mode === 'quality' && focused.dataset.row === 'picture'`);
+  await snap('game-options');
+  await js(`send('mode', { title: 'Hollow Lantern', mode: null }); focus(document.querySelector('[data-row=hide]')); true`);
+  await press('a');
+  await until(text('stays installed on your PC'));
+  await snap('hide');
+  await press('right');
+  await press('a');
+  await until(`tab === 'play' && !state.games.some((g) => g.title === 'Hollow Lantern')`);
+  await js(`go('settings'); true`);
+  await until(text('Bring back'));
+  await js(`document.querySelector('[data-row="hidden-Hollow Lantern"]').click(); true`);
+  await until(`state.games.some((g) => g.title === 'Hollow Lantern')`);
+  await js(`go('play'); true`);
 
   // Library: up from a scrolled list goes through every row, then to the filters. No mouse tooltips.
   // In one go, so that no state from the app arrives in between.
@@ -158,7 +187,9 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
     ['Last played: Night Courier', 'Most played: A Very Long Game Title: The Definitive Anniversary Edition', 'A to Z: A Very Long Game Title: The Definitive Anniversary Edition']);
   const before = await js('selected');
   await js('surprise(); true');
-  assert.deepEqual([await js('tab'), await focused(), (await js('selected')) !== before], ['play', 'Play', true]);
+  assert.deepEqual([await js('tab'), await focused(), (await js('selected')) !== before], ['game', 'Play', true]);
+  await press('b');
+  assert.equal(await js('tab'), 'library');
   await js(`go('library'); true`);
   await press('x');
   await until(text('Search your games'));
@@ -195,9 +226,10 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   assert.equal(await focused(), 'Play');
 
   // Play: the robot crosses while the engine connects, the pad is ignored, we come back
-  w.set({ stepSeconds: 0.5 });
+  w.set({ stepSeconds: 1 });
   await press('a');
   await until(text('Agreeing on the picture'));
+  await js(`Scene.run(false); Scene.skip(20); true`);
   await shot('connecting');
   await press('b'); // changed my mind
   await until(`!state.busy && document.querySelector('#overlay').hidden`);
@@ -224,8 +256,11 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await press('down');
   await press('right');
   await press('a');
+  await until(`tab === 'game'`);
+  await press('a');
   await until(text('It is still running on your PC'));
   await snap('switch');
+  await press('b');
   await press('b');
   await js(`focus(document.querySelector('#play')); true`);
   w.set({ currentGame: 0 });

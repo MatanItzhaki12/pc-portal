@@ -120,13 +120,13 @@ async function ping(host, port = NAS_PORT) {
   }
 }
 
-async function measure(host, port = NAS_PORT, { windowMs = 2500, mb = 16, enough = 75 } = {}) {
+async function measure(host, port = NAS_PORT, { windowMs = 2500, mb = 16, enough = 75, signal } = {}) {
   try {
     const delays = await ping(host, port);
     if (!delays) return null;
     // Wi-Fi dips for seconds at a time and never reads too high, so the best of a few tries is the truth.
     let mbps = 0;
-    for (let i = 0; i < 3 && mbps < enough; i++) mbps = Math.max(mbps, (await throughput(`http://${host}:${port}/speed?mb=${mb}`, windowMs)) || 0);
+    for (let i = 0; i < 3 && mbps < enough && !signal?.aborted; i++) mbps = Math.max(mbps, (await throughput(`http://${host}:${port}/speed?mb=${mb}`, windowMs, signal)) || 0);
     return mbps ? { ...delays, mbps } : null;
   } catch {
     return null;
@@ -134,7 +134,7 @@ async function measure(host, port = NAS_PORT, { windowMs = 2500, mb = 16, enough
 }
 
 // Time the download, but stop after windowMs so a slow link does not stall the app.
-function throughput(url, windowMs) {
+function throughput(url, windowMs, signal) {
   return new Promise((resolve) => {
     let bytes = 0;
     let start = 0;
@@ -159,6 +159,7 @@ function throughput(url, windowMs) {
       res.on('error', finish);
     });
     const guard = setTimeout(finish, windowMs + 3000);
+    signal?.addEventListener('abort', finish, { once: true });
     req.on('error', finish);
   });
 }
@@ -269,6 +270,20 @@ async function launch(host, httpsPort, tls, appId) {
   }
 }
 
+// Ask Sunshine to close what runs. Moonlight's own "quit" never returns here: it stops looking at the PC once it has
+// found it, so it does not see the game end. Whether it worked is read from serverInfo.
+async function closeApp(host, httpsPort, tls) {
+  try {
+    await request(`https://${host}:${httpsPort}/cancel?uniqueid=0123456789ABCDEF`, { timeout: 15000, tls });
+  } catch { /* serverInfo tells */ }
+}
+
+// fn for every item, a few at a time.
+async function each(items, fn, atOnce = 4) {
+  const rest = [...items];
+  await Promise.all(Array.from({ length: atOnce }, async () => { while (rest.length) await fn(rest.shift()); }));
+}
+
 // ---- Moonlight ----
 
 function csvRow(line) {
@@ -357,7 +372,7 @@ async function picture(host, port, name, file) {
 }
 
 module.exports = {
-  wifiBand, library, picture,
+  wifiBand, library, picture, closeApp, each,
   OLD_MOONLIGHT, IDENTITY, NAS_PORT, sleep, run, request, defaultRoute, gatewayMac, answers, ping, measure, magicPacket, wakeLocal,
   identity, serverInfo, appList, launch, parseAppXml, boxArt, parseAppList, streamArgs, battery, wifiBars, read,
 };
