@@ -750,7 +750,7 @@ function drawScene() {
     else restAt ||= performance.now() + 2500; // then the GPU belongs to the game
   } else {
     restAt = 0;
-    Scene.show({ kind: 'room', image: g.hero || g.art, pcSide: g.running, blank: !['play', 'game'].includes(tab), open: ['asleep', 'unreachable', 'setup'].includes(state.pc) ? 0 : 1 });
+    Scene.show({ kind: 'room', play: tab === 'game', hot: focused?.id === 'portal', image: g.hero || g.art, pcSide: g.running, blank: !['play', 'game'].includes(tab), open: ['asleep', 'unreachable', 'setup'].includes(state.pc) ? 0 : 1 });
   }
 }
 let restAt = 0;

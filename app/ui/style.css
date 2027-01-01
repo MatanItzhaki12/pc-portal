@@ -72,10 +72,10 @@ h1.long { font-size: 44px; }
 #options { display: grid; gap: 8px; padding: 4px; }
 #options .row-item { background: rgba(20, 26, 41, .86); }
 #options .row-item.focus { background: var(--raise); }
-#portal { position: absolute; left: 852px; top: 28px; width: 312px; height: 400px; background: none; box-shadow: none; padding: 0; display: flex; justify-content: center; align-items: center; }
-#portal span { font-size: 40px; font-weight: 700; line-height: 1; padding: 12px 20px 16px; white-space: nowrap; background: var(--side); color: var(--ink); box-shadow: inset 0 4px 0 var(--hot), inset 0 -8px 0 rgba(0, 0, 0, .28), 0 0 0 4px var(--ink); }
+#portal { position: absolute; left: 852px; top: 28px; width: 312px; height: 400px; background: none; box-shadow: none; padding: 0; display: flex; justify-content: center; align-items: flex-end; }
+#portal span { font-size: 44px; font-weight: 700; line-height: 1; margin-bottom: 84px; white-space: nowrap; text-shadow: 4px 4px 0 var(--ink), -4px 0 0 var(--ink), 4px 0 0 var(--ink), 0 -4px 0 var(--ink), 0 4px 0 var(--ink); }
 #portal.focus { box-shadow: none; animation: none; }
-#portal.focus span { box-shadow: inset 0 4px 0 var(--hot), inset 0 -8px 0 rgba(0, 0, 0, .28), 0 0 0 4px var(--ink), 0 0 0 8px #fff, 0 0 0 12px var(--ink); animation: nudge .6s steps(2) infinite; }
+#portal.focus span { background: #fff; color: var(--ink); padding: 4px 16px; margin-bottom: 80px; text-shadow: none; animation: nudge .6s steps(2) infinite; }
 @keyframes nudge { 50% { transform: translateY(-4px); } }
 #ready { position: absolute; left: 740px; width: 536px; top: 520px; text-align: center; text-shadow: 2px 2px 0 var(--ink); white-space: nowrap; }
 

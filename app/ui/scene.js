@@ -403,8 +403,8 @@ const Scene = (() => {
     }
   }
 
-  // The room around the home portal: a window on the game's world, a floor that mirrors it, and the machine that holds
-  // the portal. None of this moves, so it is drawn once for each picture and light.
+  // The room around the home portal: a window on the game's world, and a floor that mirrors it and catches the
+  // portal's light. None of this moves, so it is drawn once for each picture and light.
   let set;
   let setKey;
   const ROBOT_AT = 168;
@@ -424,7 +424,7 @@ const Scene = (() => {
   }
   function build(ramp) {
     const dark = ramp === GREY;
-    const [x0, , rx] = HOME;
+    const [x0] = HOME;
     const [top, tall] = VIEW;
     const c = new OffscreenCanvas(W, H);
     const keep = ctx;
@@ -477,37 +477,12 @@ const Scene = (() => {
       px(x - 2, sill - 4, w + 4, 4, C.m);
       px(x - 2, sill - 4, w + 4, 1, C.l);
     }
-    // Cables from the machine over the floor
-    for (const [from, to, y, sag] of [[196, 120, FLOOR + 5, 5], [200, 150, FLOOR + 3, 3], [300, W, FLOOR + 4, 4]]) {
-      for (let x = Math.min(from, to); x <= Math.max(from, to); x++) {
-        const k = (x - Math.min(from, to)) / Math.abs(to - from);
-        const at = Math.round(y + Math.sin(k * Math.PI) * sag);
-        px(x, at, 1, 2, C.k);
-        px(x, at - 1, 1, 1, x % 9 < 2 ? ramp[1] : C.m);
-      }
-    }
-    // The machine: a stepped base and two arms that hold the ring
-    if (!dark) { ctx.globalAlpha = 0.45; glow(x0, FLOOR + 14, 78, 20, ramp[2], 0.7); ctx.globalAlpha = 1; }
-    for (const [half, y, h] of [[58, 138, 7], [50, 132, 6], [34, 126, 6]]) {
-      px(x0 - half - 1, y - 1, half * 2 + 2, h + 2, C.k);
-      px(x0 - half, y, half * 2, h, '#232d45');
-      px(x0 - half, y, half * 2, 1, C.g);
-      px(x0 - half, y + 1, half * 2, 1, C.l);
-      px(x0 - half, y + h - 2, half * 2, 2, '#151c2d');
-      px(x0 - Math.round(half * 0.5), y, half, 1, dark ? C.g : ramp[3]); // the portal lights its steps
-    }
-    for (const side of [-1, 1]) {
-      const r = (dx, y, w, h, c2) => px(side < 0 ? x0 - dx - w : x0 + dx, y, w, h, c2);
-      r(rx + 7, 62, 9, 72, C.k);
-      r(rx + 8, 63, 7, 70, '#2b3650');
-      r(rx + 8, 63, 2, 70, dark ? C.l : ramp[1]);
-      r(rx + 13, 63, 2, 70, '#1a2236');
-      for (let y = 84; y < 130; y += 12) { r(rx + 9, y, 6, 1, C.k); r(rx + 9, y + 1, 6, 1, C.l); }
-      r(rx + 1, 66, 9, 20, C.k); // the claw
-      r(rx + 2, 67, 8, 18, C.l);
-      r(rx + 2, 67, 8, 2, C.s);
-      r(rx + 2, 82, 8, 3, C.m);
-      r(rx + 5, 73, 4, 6, C.k);
+    // The portal hangs free. Only its light reaches the floor.
+    if (!dark) {
+      ctx.globalAlpha = 0.5;
+      glow(x0, FLOOR + 14, 74, 16, ramp[1], 0.9);
+      glow(x0, FLOOR + 13, 44, 9, ramp[2], 0.9);
+      ctx.globalAlpha = 1;
     }
     ctx = keep;
     return c;
@@ -531,9 +506,21 @@ const Scene = (() => {
         throughPortal(x, y, rx - 3, Math.max(1, Math.round((ry - 3) * grow)));
       }
       portal(x, y, rx, ry, ramp, grow, art ? false : null);
-      // Lamps: along the base, on the claws, on the post.
-      for (let i = 0; i < 16; i++) px(x - 47 + i * 6, 135, 3, 1, on && (Math.floor(tick / 2) + i) % 8 < 2 ? ramp[4] : on ? ramp[1] : C.m);
-      for (const side of [-1, 1]) px(side < 0 ? x - rx - 8 : x + rx + 6, 74, 2, 4, on ? ramp[tick % 20 < 10 ? 3 : 2] : tick % 40 < 20 ? C.r : C.k);
+      if (scene.play && grow === 1) { // on a game's page: it turns, faster when you are on it, around the play sign
+        const hot = scene.hot;
+        for (let arm = 0; arm < 6; arm++) {
+          for (let i = 0; i < 16; i++) {
+            const k = 0.9 - i * 0.032;
+            const a = arm * 1.047 + i * 0.16 + tick * (hot ? 0.13 : 0.05);
+            px(x + Math.cos(a) * rx * k, y + Math.sin(a) * ry * k, i < 8 ? 2 : 1, 1, ramp[i < 5 ? 2 : i < 10 ? 1 : 0]);
+          }
+        }
+        const size = Math.round(hot ? 15 + Math.sin(tick * 0.3) * 1.5 : 13);
+        const sign = (s, dx, dy, c) => { for (let j = -s; j <= s; j++) px(x - size * 0.6 + dx, y - 8 + j + dy, Math.round((s - Math.abs(j)) * 1.5) + 1, 1, c); };
+        for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [2, 2]]) sign(size, dx, dy, C.k); // an outline, so it reads on any picture
+        sign(size, 0, 0, hot ? C.w : ramp[3]);
+      }
+      // Lamps on the post
       for (let i = 0; i < 4; i++) px(158, 34 + i * 24, 1, 3, on ? ramp[Math.floor(tick / 6) % 4 === i ? 4 : 1] : C.m);
       // Dust in the light
       for (let i = 0; i < 16; i++) {
@@ -713,7 +700,7 @@ const Scene = (() => {
     // Pictures of the games next to the chosen one, one after the other, so moving on shows them at once.
     async warm(urls) { for (const url of urls) if (url && !pictures.has(url)) await get(url).ready; },
     // For art/make.html, which draws the Steam pictures with the same brushes.
-    kit: { C, ORANGE, BLUE, CUBE, ROBOT, px, room, portal, glow, sprite, big, robot, on(context, w, h, t) { ctx = context; W = w; H = h; tick = t; } },
+    kit: { C, ORANGE, BLUE, BAYER, PC, px, room, portal, glow, sprite, big, robot, on(context, w, h, t) { ctx = context; W = w; H = h; tick = t; } },
     // For tests: this many frames at once.
     skip(n) { for (let i = 0; i < n / PACE; i++) step(); },
   };

@@ -1,47 +1,125 @@
 <!doctype html><meta charset="utf-8">
-<!-- Draws the pictures Steam shows for PC Portal. art/make.sh turns this page into PNG files. -->
+<!-- Draws the pictures Steam shows for PC Portal. art/make.sh turns this page into PNG files.
+     One idea for all: a blue portal in the night, and behind it the PC in its warm orange room. -->
 <style>@font-face{font-family:J;src:url(../app/ui/fonts/jersey10.ttf)}body{margin:0;font-family:J}</style><body><script src="../app/ui/scene.js"></script><script>
-const { C, ORANGE, BLUE, CUBE, ROBOT, px, room, portal, glow, sprite, big, robot, on } = Scene.kit;
+const { C, ORANGE, BLUE, BAYER, PC, px, portal, glow, sprite, robot, on } = Scene.kit;
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
-// Text with hard edges: no half transparent pixels.
-function word(c, text, x, y, size, colour) {
-  const t = canvas(c.canvas.width, c.canvas.height).getContext('2d');
-  t.font = `${size}px J`; t.textBaseline = 'top'; t.fillStyle = colour; t.fillText(text, x, y);
-  const d = t.getImageData(0, 0, t.canvas.width, t.canvas.height);
-  for (let i = 3; i < d.data.length; i += 4) d.data[i] = d.data[i] > 120 ? 255 : 0;
-  t.putImageData(d, 0, 0); c.drawImage(t.canvas, 0, 0);
+// f gives 0 to 1 for a pixel; the colours between are mixed with a dither. null leaves the pixel.
+function shade(x0, y0, w, h, colours, f) {
+  for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) {
+    const v = f(x, y);
+    if (v !== null) px(x, y, 1, 1, colours[Math.min(colours.length - 1, Math.floor(Math.max(0, Math.min(1, v)) * (colours.length - 1) + (BAYER[(y & 3) * 4 + (x & 3)] + 0.5) / 16))]);
+  }
 }
-function name(c, x, y, size, gap) { // "PC" belongs to the orange side, "PORTAL" to the blue one
-  for (const [dx, dy, a, b] of [[2, 2, C.k, C.k], [0, 0, C.r, C.u], [0, -1, C.o, C.b]]) { word(c, 'PC', x + dx, y + dy, size, a); word(c, 'PORTAL', x + gap + dx, y + dy, size, b); }
+function night(w, h, ground, cx, seed = 0) {
+  shade(0, 0, w, ground, ['#060916', '#0a1230', '#10204e', '#1b3a7c', '#2f62b4'], (x, y) => (y / ground) ** 1.6 * 0.95);
+  for (let i = 0; i < (w * ground) / 260; i++) {
+    const x = (i * 97 + seed * 31) % w; const y = (i * 53 + i * i * 7) % Math.round(ground * 0.7);
+    px(x, y, 1, 1, i % 4 ? '#5d78b0' : '#dbe6ff');
+    if (i % 17 === 0) for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) px(x + a, y + b, 1, 1, '#5d78b0');
+  }
+  // Three rows of houses, the near ones darker and with lights on
+  for (const [far, body, edge, lit] of [[2, '#1a3468', '#24457f', null], [1, '#0f2048', '#1b3566', '#3f6cb4'], [0, '#070c1c', '#14244a', '#ffb45e']]) {
+    for (let x = -8 - seed, i = far * 5 + seed; x < w; i++) {
+      const bw = 12 + ((i * 11) % 14) + far * 2;
+      const t = 10 + far * 15 + ((i * 29) % 26);
+      const y = ground - t;
+      px(x, y, bw, t, body);
+      px(x, y, bw, 1, edge);
+      px(x < cx ? x + bw - 1 : x, y, 1, t, edge); // the side that faces the portal
+      if (i % 3 === 0) { px(x + 4, y - 5, 1, 5, body); px(x + 4, y - 6, 1, 1, far ? body : '#ff5d5d'); }
+      if (lit) for (let a = 3; a < bw - 3; a += 4) for (let b = 4; b < t - 2; b += 5) if ((a * 7 + b * 3 + i * 5) % 11 < 4) px(x + a, y + b, 2, 2, lit);
+      x += bw + (far ? 0 : 3);
+    }
+  }
 }
-const inside = (x, y, rx, h) => ((x * 3 + y * 5 + 400) % 11 === 0 && Math.hypot(x / rx, y / h) < 0.8 ? '#101a30' : C.k);
+// The roof everything stands on, lit by the portal at cx.
+function roof(w, h, y, cx, reach) {
+  px(0, y, w, h - y, '#0a0f1e');
+  shade(0, y, w, h - y, ['#0a0f1e', '#10214a', '#1b55a0', '#2ea8ff'], (x, j) => Math.max(0, 1 - Math.hypot((x - cx) / reach, (j - y) / (reach * 0.42))) * 0.95);
+  for (let j = y + 7, s = 7; j < h; j += s, s += 3) px(0, j, w, 1, 'rgba(4, 6, 14, .6)');
+  for (let i = -30; i <= 30; i++) for (let j = y + 2; j < h; j++) px(cx + i * (16 + (j - y) * 0.5), j, 1, 1, 'rgba(4, 6, 14, .6)');
+  shade(0, y, w, 1, ['#26406f', '#86d4ff', '#e6f8ff'], (x) => 1 - Math.abs(x - cx) / reach);
+  px(0, y + 1, w, 1, '#060916');
+}
+const SCREEN = (i, j) => { // a game waits on the monitor
+  const t = 3 - Math.abs(j - 6.5);
+  return i >= 9 && i < 9 + t * 1.6 ? C.w : j < 5 ? '#86d4ff' : j < 8 ? C.b : '#1670cf';
+};
+// The portal with the PC's room behind it. s: how many pixels one of the PC takes.
+function gate(c, cx, cy, rx, ry, s) {
+  c.globalAlpha = 0.55; glow(cx, cy, rx * 2.1, ry * 1.6, '#1670cf', 0.62); c.globalAlpha = 1;
+  const wide = (y) => rx * Math.sqrt(Math.max(0, 1 - ((y - cy) / ry) ** 2)) - 1;
+  const inside = (x, y) => Math.abs(x - cx) <= wide(y);
+  const desk = Math.round(cy + ry * 0.3);
+  shade(cx - rx, cy - ry, rx * 2, ry * 2, ['#3a1204', '#7a2f08', '#d8600f', '#ff8a1e', '#ffc06a', '#fff0cf'], (x, y) => (inside(x, y) ? 1 - Math.hypot((x - cx) / rx, (y - cy + ry * 0.12) / ry) * 0.92 : null));
+  c.save(); c.beginPath();
+  for (let y = cy - ry; y <= cy + ry; y++) { const w = Math.floor(wide(y)); if (w > 0) c.rect(cx - w, y, w * 2 + 1, 1); }
+  c.clip();
+  px(cx - rx, desk, rx * 2, 2 * s, '#5b2206'); px(cx - rx, desk, rx * 2, 1, '#ffc06a');
+  shade(cx - rx, desk + 2 * s, rx * 2, ry, ['#1c0802', '#4a1a05', '#7a2f08'], (x, y) => 0.8 - (y - desk) / (ry * 0.7));
+  c.save(); c.translate(Math.round(cx - 16.5 * s), desk - 16 * s); c.scale(s, s);
+  sprite(PC, 0, 0, { screen: SCREEN, lamp: C.e });
+  c.restore(); c.restore();
+  if (rx > 30) portal(cx, cy, rx + 3, ry + 3, ['#0c3a78', '#0c3a78', '#1670cf', '#2ea8ff', '#2ea8ff'], 1, false);
+  portal(cx, cy, rx, ry, BLUE, 1, false);
+}
+function bot(c, x, y, s, more = {}) { c.save(); c.translate(x, y); c.scale(s, s); robot(0, 0, { walking: false, carry: false, ...more }); c.restore(); }
+
+// The name. Its O is the portal, with the PC's orange in it.
+function name(c, x, y, size, gap) {
+  const t = canvas(c.canvas.width, c.canvas.height).getContext('2d', { willReadFrequently: true });
+  const mask = (text, at) => {
+    t.clearRect(0, 0, t.canvas.width, t.canvas.height);
+    t.font = `${size}px J`; t.textBaseline = 'top'; t.fillText(text, at, y);
+    const d = t.getImageData(0, 0, t.canvas.width, t.canvas.height).data; const out = [];
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 120) out.push([((i - 3) / 4) % t.canvas.width, Math.floor((i - 3) / 4 / t.canvas.width)]);
+    return out;
+  };
+  t.font = `${size}px J`;
+  const wide = (s) => t.measureText(s).width;
+  const left = x + wide('PC') + gap;
+  const box = mask('O', Math.round(left + wide('P')));
+  const xs = box.map((p) => p[0]); const ys = box.map((p) => p[1]);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const grow = Math.max(1, Math.round(size / 28)); const thick = size / 9;
+  const [mx, my, a, b] = [(x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2 + grow * 0.6, (y1 - y0) / 2 + grow * 1.5];
+  const ring = [];
+  for (let j = Math.floor(my - b); j <= my + b + 1; j++) for (let i = Math.floor(mx - a); i <= mx + a + 1; i++) { const d = Math.hypot((i - mx) / (a + 0.4), (j - my) / (b + 0.4)); if (d <= 1) ring.push([i, j, Math.hypot((i - mx) / (a + 0.4 - thick), (j - my) / (b + 0.4 - thick))]); }
+  const top = y0; const tall = y1 - y0;
+  const parts = [[mask('PC', x), ['#ffe3b0', C.o, '#d8600f']], [mask('P', left), ['#d5f1ff', C.b, '#1670cf']], [mask('RTAL', Math.round(left + wide('PO'))), ['#d5f1ff', C.b, '#1670cf']]];
+  const all = [...parts.flatMap((p) => p[0]), ...ring];
+  const o = Math.max(1, Math.round(size / 30));
+  for (const [i, j] of all) px(i - o, j - o, o * 2 + 1, o * 3 + 1, C.k); // outline, deeper below
+  for (const [dots, [hi, mid, low]] of parts) for (const [i, j] of dots) px(i, j, 1, 1, j < top + tall * 0.14 ? hi : j > top + tall * 0.68 ? low : mid);
+  for (const [i, j, d] of ring) px(i, j, 1, 1, d > 1 ? (j < my - b * 0.4 ? '#e6f8ff' : j > my + b * 0.4 ? '#1670cf' : '#86d4ff') : d > 0.72 ? '#d8600f' : d > 0.4 ? C.o : C.O);
+}
 const pictures = {
   tall(c) { // 150 x 225
-    c.drawImage(room(176), 0, 0);
-    portal(42, 74, 26, 50, ORANGE, 1, inside); portal(109, 112, 28, 54, BLUE, 1, inside);
-    robot(62, 176, { jump: 34, walking: false });
-    px(0, 176, 150, 1, C.m);
-    name(c, 8, 186, 38, 40);
+    night(150, 225, 172, 75, 3);
+    roof(150, 225, 172, 75, 88);
+    gate(c, 75, 86, 50, 74, 2);
+    bot(c, 88, 190, 2, { flip: true });
+    shade(0, 186, 150, 39, ['#0a0f1e', '#060916'], (x, y) => (y < 196 ? ((y - 186) / 10 > (BAYER[(y & 3) * 4 + (x & 3)] + 1) / 17 ? 1 : null) : 1));
+    name(c, 9, 187, 38, 4);
   },
   wide(c) { // 230 x 108
-    c.drawImage(room(84), 0, 0);
-    portal(34, 46, 17, 34, ORANGE, 1, inside); portal(197, 46, 17, 34, BLUE, 1, inside);
-    for (let i = 0; i < 18; i++) { px(56 + i * 7, 84, 6, 4, i < 9 ? C.o : C.b); px(56 + i * 7, 84, 6, 1, i < 9 ? C.O : C.B); }
-    robot(103, 84, {});
-    name(c, 58, 4, 32, 34);
+    night(230, 108, 84, 174, 5);
+    roof(230, 108, 84, 174, 84);
+    gate(c, 176, 46, 32, 41, 1);
+    bot(c, 122, 92, 1);
+    name(c, 10, 22, 28, 3);
   },
-  hero(c) { // 480 x 155
-    c.drawImage(room(118), 0, 0);
-    portal(268, 64, 28, 54, ORANGE, 1, inside); portal(424, 64, 28, 54, BLUE, 1, inside);
-    for (let i = 0; i < 16; i++) { px(291 + i * 7, 118, 6, 5, i < 8 ? C.o : C.b); px(291 + i * 7, 118, 6, 1, i < 8 ? C.O : C.B); }
-    robot(340, 118, {});
+  hero(c) { // 480 x 155, Steam lays the logo over its lower left
+    night(480, 155, 124, 350, 1);
+    roof(480, 155, 124, 350, 150);
+    gate(c, 350, 64, 43, 58, 2);
+    bot(c, 262, 140, 2);
   },
-  logo(c) { name(c, 2, 2, 56, 58); }, // 200 x 60, see-through
+  logo(c) { name(c, 3, 2, 54, 6); }, // 200 x 60, see-through
   icon(c) { // 64 x 64
-    px(0, 0, 64, 64, C.d);
-    c.save(); c.beginPath(); c.rect(0, 0, 32, 64); c.clip(); portal(32, 32, 24, 28, ORANGE); c.restore();
-    c.save(); c.beginPath(); c.rect(32, 0, 32, 64); c.clip(); portal(32, 32, 24, 28, BLUE); c.restore();
-    big(20, 22, () => sprite(ROBOT, 0, -1));
+    shade(0, 0, 64, 64, ['#060916', '#10204e', '#1b3a7c'], (x, y) => 1 - Math.hypot(x - 32, y - 32) / 46);
+    gate(c, 32, 32, 23, 27, 1);
   },
 };
 const sizes = { tall: [150, 225], wide: [230, 108], hero: [480, 155], logo: [200, 60], icon: [64, 64] };

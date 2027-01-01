@@ -1,8 +1,8 @@
 {
-  "id": "1.2.2",
+  "id": "1.2.3",
   "text": [
-    "The home screen is drawn anew: every game's world is behind a window, and the portal stands in front of it.",
-    "A game's page keeps the same portal, with the play button in it.",
+    "The home screen is drawn anew: every game's world is behind a window, and the portal floats in front of it.",
+    "A game's page keeps the same portal, with the play sign in it.",
     "Animations no longer stop after a while.",
     "In the Library, categories are tabs on the left and tools are buttons on the right."
   ]
