@@ -47,6 +47,7 @@ class Window:
         self.silent = silent
         self.gui = not silent and bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and bool(shutil.which("zenity"))
         self.bar = None
+        self.said = -1
 
     def zenity(self, *args):
         return subprocess.run(["zenity", "--title=PC Portal", "--width=520", *args], capture_output=True, text=True, check=False)
@@ -84,7 +85,8 @@ class Window:
 
     def progress(self, percent, text):
         if not self.gui:
-            if percent % 25 == 0 or percent == 1:
+            if percent // 10 != self.said:  # a line for every tenth
+                self.said = percent // 10
                 print(f"{percent:3}%  {text}", flush=True)
             return
         if not self.bar:
@@ -226,6 +228,24 @@ def add_to_steam():
     return bool(ids)
 
 
+def get_engine(window):
+    """The streaming part. A broken connection is tried again and goes on where it stopped. Returns why it is missing, or None."""
+    said = ""
+    for attempt in range(3):
+        if attempt:
+            time.sleep(3)
+        with subprocess.Popen([sys.executable, str(APP / "resources/app/updater.py"), "engine"], env={"DISPLAY": ":0", **clean_env()},
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as p:
+            for line in p.stdout:
+                said = line.strip()
+                percent = re.fullmatch(r"Downloading, (\d+)%", said)
+                if percent:
+                    window.progress(75 + int(percent[1]) // 5, f"Downloading the streaming part, {percent[1]}%")
+        if (CONFIG / "engine/pc-portal-engine").exists():
+            return None
+    return said or "no reason given"
+
+
 def install(window):
     check()
     if shutil.disk_usage(HOME).free < NEEDED:
@@ -241,16 +261,16 @@ def install(window):
         unpack(tmp / "package.tar.gz", tmp)
         put_in_place(tmp / "pc-portal")
     menu_entry()
-    window.progress(80, "Getting the streaming part, about 60 MB")
+    window.progress(75, "Getting the streaming part")
     CONFIG.mkdir(parents=True, exist_ok=True)
-    # Not fatal: without it the app gets it on its first start.
-    subprocess.run([sys.executable, str(APP / "resources/app/updater.py"), "engine"], env={"DISPLAY": ":0", **clean_env()}, capture_output=True, timeout=1200, check=False)
+    missing = get_engine(window)
     window.progress(95, "Adding PC Portal to Steam")
     in_steam = add_to_steam()
     window.close()
     steam = ("PC Portal is in your Steam library, under Non-Steam." if in_steam else
              "One thing is left: in Steam choose Games, Add a Non-Steam Game, tick PC Portal and press Add.")
     window.tell(f"PC Portal {version()} is installed.\n\n{steam} Return to Gaming Mode and open it there. It walks you through the rest.\n\n"
+                + (f"The streaming part is not here yet ({missing}). PC Portal gets it when you open it.\n\n" if missing else "") +
                 "Before that, on your PC: install Sunshine from app.lizardbyte.dev and give it a user name and password.")
 
 

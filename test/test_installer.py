@@ -53,7 +53,17 @@ with open({str(self.vdf)!r}, "ab") as f:
         out = io.BytesIO()
         with tarfile.open(fileobj=out, mode="w:gz") as tar:
             files = {"pc-portal/pc-portal.sh": "#!/bin/bash\n", "pc-portal/resources/app/package.json": f'{{"version": "{version}"}}',
-                     "pc-portal/resources/app/updater.py": "import os, pathlib; pathlib.Path(os.environ['HOME'], 'engine-asked').touch()",
+                     "pc-portal/resources/app/updater.py": """import os, pathlib
+asked = pathlib.Path(os.environ["HOME"], "engine-asked")
+print("Downloading, 50%")
+if asked.exists():  # the first time the connection breaks
+    engine = pathlib.Path(os.environ["HOME"], ".config/pc-portal/engine/pc-portal-engine")
+    engine.parent.mkdir(exist_ok=True)
+    engine.touch()
+else:
+    asked.touch()
+    print("The download stopped. Try again")
+""",
                      **{f"pc-portal/art/{n}.png": n for n in ("tall", "wide", "hero", "logo", "icon")}, **(extra or {})}
             for name, text in files.items():
                 info = tarfile.TarInfo(name)
@@ -73,6 +83,7 @@ with open({str(self.vdf)!r}, "ab") as f:
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("PC Portal 1.2.3 is installed", r.stdout)
         self.assertIn("in your Steam library", r.stdout)
+        self.assertNotIn("not here yet", r.stdout)
         app, grid = self.home / "pc-portal", self.vdf.parent / "grid"
         self.assertTrue(os.access(app / "pc-portal.sh", os.X_OK) and (self.home / "engine-asked").exists())
         self.assertEqual({f.name: f.read_text() for f in grid.iterdir()}, {"3000000000p.png": "tall", "3000000000.png": "wide", "3000000000_hero.png": "hero", "3000000000_logo.png": "logo"})
