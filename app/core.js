@@ -65,7 +65,7 @@ class Portal {
       screen: () => ({ width: 1280, height: 800 }),
       onChange: () => {}, onFocus: () => {},
       menu: null, // (onAction) => ({ send, stop }): the menu over the stream, see menu.js
-      leaveTimeout: 6000, settleMs: 700, hintDelay: 2500, powerOffTimeout: 90000, closeTimeout: 20000, listAge: 5 * 60000, testAge: 10 * 60000,
+      leaveTimeout: 6000, settleMs: 700, hintDelay: 2500, powerOffTimeout: 90000, closeTimeout: 35000, askAgain: 4000, listAge: 5 * 60000, testAge: 10 * 60000,
       awakePort: 135,
       ...opts,
     };
@@ -580,7 +580,9 @@ class Portal {
   }
 
   async info() {
-    return sys.serverInfo(this.pcHost(), this.o.pcPort, sys.identity(this.o.moonlightConf));
+    const info = await sys.serverInfo(this.pcHost(), this.o.pcPort, sys.identity(this.o.moonlightConf));
+    if (info?.httpsPort) this.httpsPort = info.httpsPort;
+    return info;
   }
 
   async refresh() {
@@ -943,17 +945,18 @@ class Portal {
   }
 
   // True once nothing runs on the PC, also when the game was closed there already.
+  // Right after a stream the PC may be too busy with its screens to answer, so asking goes on until the game is gone.
   async closeRunning() {
-    let info = await this.info();
     const tls = sys.identity(this.o.moonlightConf);
-    if (info?.currentGame) {
-      if (tls && info.httpsPort) await sys.closeApp(this.pcHost(), info.httpsPort, tls);
-      else await this.moonlightRun(['quit', this.pcHost()], { timeout: 8000 });
-    }
+    let asked = 0;
     for (const end = Date.now() + this.o.closeTimeout; !this.closed; await sys.sleep(Math.min(500, this.o.pollMs))) {
-      info = await this.info();
+      const info = await this.info();
       if (info && !info.currentGame) { this.state.runningId = 0; return true; }
       if (Date.now() > end) break;
+      if (Date.now() - asked < this.o.askAgain) continue;
+      if (tls && this.httpsPort) await sys.closeApp(this.pcHost(), this.httpsPort, tls);
+      else if (info) await this.moonlightRun(['quit', this.pcHost()], { timeout: 8000 });
+      asked = Date.now();
     }
     return false;
   }

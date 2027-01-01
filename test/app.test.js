@@ -862,3 +862,20 @@ test('advanced settings: only known values, used for the stream, and all put bac
   assert.deepEqual(new Portal(t.w.options).view().own, {});
   await t.done();
 });
+
+test('close game: a PC that does not answer at first is still asked to close it, and asked again when it did not', async () => {
+  const t = await setup({ home: true, tls: true }, (w) => w.set({ currentGame: 3 }));
+  await t.p.start();
+  t.p.o.askAgain = 50;
+  const sys = require('../app/system');
+  const [info, closeApp] = [t.p.info.bind(t.p), sys.closeApp];
+  let silent = 2;
+  let lost = 2;
+  let asked = 0;
+  t.p.info = async () => (silent-- > 0 ? null : info());
+  sys.closeApp = async (...a) => { asked++; if (lost-- <= 0) await closeApp(...a); };
+  try { await t.p.stopGame(); } finally { sys.closeApp = closeApp; }
+  assert.ok(asked >= 3); // the fake PC takes a moment too
+  assert.deepEqual([t.p.view().runningId, t.p.view().error], [0, null]);
+  await t.done();
+});
