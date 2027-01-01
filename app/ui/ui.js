@@ -196,6 +196,7 @@ function capsule(g, i) {
   b.style.backgroundImage = g.art ? `url("${g.art}")` : blank(g.title);
   if (!g.art) b.append(el('span', { className: 'name', textContent: g.title }));
   if (g.running) b.append(el('i', { className: 'tag', textContent: 'Running' }));
+  else if (!g.last && Date.now() - g.added < 7 * 864e5) b.append(el('i', { className: 'tag', textContent: 'New' }));
   if (g.favourite) b.append(el('span', { className: 'star', innerHTML: STAR }));
   b.style.setProperty('--i', Math.min(i, 14));
   b.onclick = () => { focus(b, true); sound('enter'); openGame(); };
@@ -221,9 +222,9 @@ function drawShelf() {
 const found = () => [...state.games]
   .filter(FILTERS.find((f) => f[0] === filter)[2])
   .filter((g) => g.title.toLowerCase().includes(query.toLowerCase()))
-  .sort((a, b) => (sort === 'last' ? b.last - a.last : sort === 'most' ? b.minutes - a.minutes : 0) || a.title.localeCompare(b.title));
+  .sort((a, b) => (sort === 'last' ? b.last - a.last : sort === 'most' ? b.minutes - a.minutes : sort === 'added' ? b.added - a.added : 0) || a.title.localeCompare(b.title));
 
-const SORTS = { name: 'A to Z', last: 'Last played', most: 'Most played' };
+const SORTS = { name: 'A to Z', last: 'Last played', most: 'Most played', added: 'Newest' };
 let sort = localStorage.getItem('sort') || 'name';
 
 function nextSort() {
@@ -334,10 +335,14 @@ function drawSettings() {
         const order = Object.keys(LOCATION);
         await send('save', { location: order[(order.indexOf(state.settings.location) + 1) % order.length] });
       }],
-      ['find', 'Find my PC', '', findPc],
+      ['find', 'Find my PC', state.pcName, findPc],
+      ['warm', 'Turn the PC on when PC Portal opens', word(state.warm), flip('warm')],
       ...FIELDS.map(field),
       ['pair', 'Pair with the PC again', '', () => send('pair')],
-      ['exit', 'Close PC Portal', '', () => { local = { type: 'exit' }; render(); }],
+      ['forget', 'Set up another PC', '', ask('forget')],
+      ['report', 'Save a report for a bug', state.report || 'Without addresses', () => send('report')],
+      ['again', 'Restart PC Portal', '', () => send('restart')],
+      ['exit', 'Close PC Portal', `${hours(state.played) || 'Nothing'} so far`.replace('Nothing so far', ''), () => { local = { type: 'exit' }; render(); }],
     ]],
   ];
   rows($('#rows'), groups.flatMap(([name, items], n) => [el('h3', { textContent: name }), ...items.map((item, i) => {
@@ -351,7 +356,7 @@ function drawTop() {
   document.querySelectorAll('[data-tab-to]').forEach((b) => b.classList.toggle('on', b.dataset.tabTo === (tab === 'game' ? cameFrom : tab)));
   const pc = { checking: ['Looking for PC', 'asleep'], on: ['PC on', ''], asleep: ['PC off', 'asleep'], starting: ['PC starting', 'asleep'], waking: ['PC waking', 'asleep'], unreachable: ['PC unreachable', 'bad'], setup: ['Not set up', 'bad'] }[state.pc];
   $('#pc').className = `stat ${pc[1]}`;
-  $('#pc').replaceChildren(el('i'), pc[0]);
+  $('#pc').replaceChildren(el('i'), state.pc === 'on' && state.pcName && state.pcName.length < 14 ? `${state.pcName} on` : pc[0]);
   $('#where').replaceChildren(...(state.online === false ? ['Offline'] : state.away === null ? [] : [state.away ? 'Away' : 'Home']));
   $('#wifi').replaceChildren(...(state.wifi === null ? [] : [el('span', { className: 'bars', ariaLabel: 'Wi-Fi' },
     ...[1, 2, 3, 4].map((n) => { const b = el('b', { className: n <= state.wifi ? 'on' : '' }); b.style.height = `${n * 4}px`; return b; }))]));
@@ -434,8 +439,11 @@ function overlayContent() {
     row(button('Leave it on', closeLocal, true), button('Shut down', () => { closeLocal(); send('powerOff'); }))]];
   if (local?.type === 'bind') return ['bind', [h2(local.label), p(`Now on ${keyName(local.action)}. Press the button you want instead.`), p('The two buttons trade places. Wait 6 seconds to leave it as it is.')]];
   if (local?.type === 'exit') return ['exit', [h2('Close PC Portal?'), p(state.runningId ? 'Your game keeps running on the PC.' : state.away ? 'Tailscale goes back to how it was.' : 'See you next time.'),
-    row(button('Stay', closeLocal, true), button('Close', () => send('exit')))]];
+    row(button('Stay', closeLocal, true), button('Close', () => send('exit')), ...(state.canPowerOff ? [button('Close and shut down PC', async () => { closeLocal(); await send('powerOffAndExit'); })] : []))]];
+  if (local?.type === 'forget') return ['forget', [h2('Set up another PC?'), p('PC Portal forgets the address of this one and starts its setup again. Nothing changes on the PC.'), row(button('Keep it', closeLocal, true), button('Start setup', () => { local = null; step = 'pc'; send('forgetPc'); }))]];
   if (local?.type === 'keypad') return keypad();
+  if (local?.type === 'ts-pass' && state.ts.noPassword) return ['ts-nopass', [h2('The Deck needs a password'), p('Installing Tailscale needs it, and this Deck has none yet. Hold the power button, choose Switch to Desktop, then open System Settings, Users and set one.'),
+    p('Come back here after that.'), row(button('OK', closeLocal, true))]];
   if (local?.type === 'ts-pass') return password();
   if (local?.type === 'ts-work') return ['ts-work', [h2('One moment'), p(state.tsStep || 'Starting'), p('Downloading can take a few minutes.')]];
   if (local?.type === 'ts-failed') return ['ts-failed', [h2('Tailscale was not changed'), p(local.text), row(button('OK', closeLocal, true))]];
@@ -447,7 +455,7 @@ function overlayContent() {
     const { busy, list = [] } = state.found || { busy: true };
     return [`find ${busy ? 1 : 0}`, [h2(busy ? 'Looking for your PC' : list.length ? 'Which one is your PC?' : 'No PC found'),
       p(busy ? 'This takes a few seconds.' : list.length ? 'These answer with Sunshine.' : 'It must be on, in this network, and have Sunshine running (app.lizardbyte.dev).'),
-      ...(list.length ? [el('div', { className: 'choices' }, ...list.slice(0, 5).map((f) => { const c = button(f.name, () => { closeLocal(); send('save', { pcHost: f.host }); }); c.append(el('span', { textContent: f.host })); return c; }))] : []),
+      ...(list.length ? [pcChoices(list)] : []),
       row(...(busy ? [] : [button('Look again', findPc)]), button('Type its address', () => { local = { type: 'keypad', key: 'pcHost', label: 'PC address', value: state.settings.pcHost }; render(); }), button('Later', closeLocal))]];
   }
   if (local?.type === 'search') return search();
@@ -474,16 +482,78 @@ function overlayContent() {
   if (state.login) return ['login', [h2('Sign in to Tailscale'), p(`${state.login.asked ? '' : 'You are away from home. '}${state.login.qr ? 'Scan this with your phone, or open the link there:' : 'Open this link on your phone and sign in:'}`),
     ...(state.login.qr ? [qrCode(state.login.qr)] : []), p(state.login.url || 'No link yet. Try again.', 'url'), p('This page closes by itself. If not, choose Try again.'),
     row(button('Try again', () => send(state.login.asked ? 'tsSignIn' : 'reconnect'), true), button('Not now', () => send('cancel')))]];
-  if (state.pairing) return ['pairing', [h2('Pair with your PC'), p('In Sunshine on the PC, open the PIN page and type:'),
+  if (state.pairing) return ['pairing', [h2('Pair with your PC'), p(`On your PC or phone, open ${state.pinPage}, sign in to Sunshine and type:`),
     el('div', { className: 'pin' }, ...[...state.pairing.pin].map((d) => el('span', { textContent: d }))),
     p('This page closes by itself when the PC accepts it.')]];
+  if (state.setup) return setupPage();
+  if (state.news) return ['news', [h2('New in PC Portal'), el('ul', {}, ...state.news.map((t) => el('li', { textContent: t }))), row(button('Nice', () => send('newsRead'), true))]];
   if (state.paired === false && !state.dismissedPair) return ['unpaired', [h2('Pair with your PC'), p('This only happens once. Have the Sunshine page open on your PC or phone.'),
     row(button('Show PIN', () => send('pair'), true), button('Later', () => { dismissedPair = true; render(); }))]];
   return null;
 }
 
 let dismissedPair = false;
-let askedSetup = false;
+
+// ---- the walk through for a new Deck: one page for each step, and the other dialogs open on top of it ----
+
+const STEPS = ['welcome', 'pc', 'pair', 'games', 'away', 'done'];
+let step = 'welcome';
+
+function setStep(next) {
+  step = next;
+  sound('open');
+  if (next === 'pc' && !state.settings.pcHost) send('findPc');
+  if (next === 'games') send('rescan');
+  render();
+}
+
+// Steps that are done by something happening elsewhere.
+function advance() {
+  if (!state.setup || local || state.pairing || state.error) return;
+  if (step === 'pc' && state.settings.pcHost && state.pc === 'on') setStep('pair');
+  else if (step === 'pair' && state.paired === true) setStep('games');
+}
+
+function setupPage() {
+  const next = (label, to, main = true) => button(label, () => setStep(to), main);
+  const at = STEPS.indexOf(step);
+  const dots = el('div', { className: 'steps' }, ...STEPS.map((s, i) => el('i', { className: i < at ? 'past' : i === at ? 'now' : '' })));
+  const page = (title, ...rest) => [`setup ${step}`, [dots, h2(title), ...rest]];
+  if (step === 'welcome') return page('Welcome to PC Portal', p('Play the games on your PC right here. Setting up takes about three minutes.'),
+    el('ul', {}, el('li', { textContent: 'Your PC is on, in the same network as this Deck.' }), el('li', { textContent: 'Sunshine is installed on it, from app.lizardbyte.dev.' }), el('li', { textContent: 'You know the user name and password you gave Sunshine.' })),
+    row(next("Let's go", 'pc')));
+  if (step === 'pc') {
+    const { busy, list = [] } = state.found || { busy: true };
+    const type = button('Type its address', () => { local = { type: 'keypad', key: 'pcHost', label: 'PC address', value: state.settings.pcHost }; render(); });
+    if (state.settings.pcHost && state.pc !== 'setup') return [`setup pc ${state.pc}`, [dots, h2(state.pc === 'checking' ? 'Connecting to your PC' : 'Your PC does not answer'),
+      p(state.pc === 'checking' ? 'One moment.' : 'Is it on, and is Sunshine running? Windows may ask to let Sunshine through its firewall: allow it.'),
+      ...(state.pc === 'checking' ? [] : [row(button('Try again', () => send('reconnect'), true), button('Look for PCs', () => { send('forgetPc').then(() => send('findPc')); }), type)])]];
+    return [`setup pc ${busy ? 0 : 1}`, [dots, h2(busy ? 'Looking for your PC' : list.length ? 'Which one is your PC?' : 'No PC found yet'),
+      p(busy ? 'This takes a few seconds.' : list.length ? 'These answer with Sunshine.' : 'It must be on, in this network, with Sunshine running. Windows may ask to let Sunshine through its firewall: allow it.'),
+      ...(list.length ? [pcChoices(list)] : []), row(...(busy ? [] : [button('Look again', () => send('findPc'), !list.length)]), type)]];
+  }
+  if (step === 'pair') return page('Say hello to your PC', p('Your PC must know this Deck. Next you get four digits to type on a page that Sunshine opens on your PC or phone:'), p(state.pinPage || '', 'url'),
+    row(button('Show the digits', () => send('pair'), true), button('Another PC', () => { step = 'pc'; send('forgetPc').then(() => send('findPc')); })));
+  if (step === 'games') {
+    const n = state.games.filter((g) => !state.screens.length || g.launchers[0].app !== 'Desktop').length;
+    const covers = state.games.filter((g) => g.art).slice(0, 6).map((g) => { const c = el('i', { className: 'art' }); c.style.backgroundImage = `url("${g.art}")`; return c; });
+    return [`setup games ${state.scan?.busy ? 0 : 1}`, [dots, h2(state.scan?.busy ? 'Looking for your games' : state.screens.length ? `${n} ${n === 1 ? 'game' : 'games'} found` : 'No games yet'),
+      el('div', { className: 'covers' }, ...covers), p(state.scan?.busy ? state.scan.text : 'The list comes from Sunshine. Add more on its Applications page, then use Rescan in the Library.'),
+      row(next('Next', 'away'), button('Scan again', () => send('rescan')))]];
+  }
+  if (step === 'away') {
+    const ready = state.ts.kind && state.ts.signedIn && !state.ts.broken;
+    return [`setup away ${ready ? 1 : 0}`, [dots, h2(ready ? 'Ready to play anywhere' : 'Play away from home?'),
+      p(ready ? 'Tailscale is signed in. PC Portal turns it on when you are out, and off again after.' : 'Tailscale is a free, private link between your own devices. With it you reach your PC from any Wi-Fi.'),
+      ...(ready ? [p('Your PC needs a way in too: install Tailscale on it and enter its address in Settings, or share a route from a device at home.')] : []),
+      row(...(ready ? [next('Next', 'done')] : [state.ts.kind && !state.ts.broken ? button('Sign in', () => send('tsSignIn'), true) : button('Set it up', () => { local = { type: 'ts-pass', what: 'install', value: '' }; render(); }, true), next('Maybe later', 'done', false)]))]];
+  }
+  const engine = state.engine ? 'Everything is ready.' : `One part is still on its way: ${state.updates.engine || 'starting'}.`;
+  return [`setup done ${state.engine ? 1 : 0}`, [dots, h2('All set'), p(engine), el('ul', {}, el('li', { textContent: `In a game, press ${COMBOS[state.combo]} together for the menu.` }), el('li', { textContent: 'The picture fits itself to your connection.' }),
+    el('li', { textContent: 'Everything you chose here is in Settings too.' })), row(button('Start playing', () => { send('finishSetup'); go('play'); }, true))]];
+}
+
+const pcChoices = (list) => el('div', { className: 'choices' }, ...list.slice(0, 5).map((f) => { const c = button(f.name, () => { closeLocal(); send('save', { pcHost: f.host }); }); c.append(el('span', { textContent: f.host })); return c; }));
 
 function findPc() { local = { type: 'find' }; send('findPc'); render(); }
 
@@ -598,13 +668,13 @@ function drawHints() {
 function render() {
   if (!state) return;
   if (!picked || !state.games.some((g) => g.title === selected)) selected = state.games[0].title;
-  if (state.missing && !askedSetup) { askedSetup = true; go('settings'); return findPc(); }
   // A session that starts or is found running becomes the selection, so the big button says Resume.
   const running = state.games.find((g) => g.running);
   if (state.runningId !== lastRunning && (!state.runningId || running)) {
     lastRunning = state.runningId;
     if (running) { selected = running.title; $('#shelf').scrollLeft = 0; }
   }
+  advance();
   drawTop();
   if (tab === 'play') { drawShelf(); drawWords(); } else if (tab === 'game') drawGame(); else if (tab === 'library') drawLibrary(); else if (tab === 'pc') drawPc(); else drawSettings();
   drawPlay();
@@ -653,6 +723,8 @@ function back() {
   if (local) return closeLocal();
   if (state.error) return send('dismiss');
   if (state.login) return send('cancel');
+  if (state.setup) { const at = STEPS.indexOf(step); if (at > 2) setStep(STEPS[at === 3 ? 3 : at - 1]); else if (at === 1 && !state.settings.pcHost) setStep('welcome'); return; }
+  if (state.news) return send('newsRead');
   if (state.paired === false && !$('#overlay').hidden) { dismissedPair = true; return render(); }
   if (tab === 'library' && query) { query = ''; return render(); }
   if (tab === 'game') return go(cameFrom);
@@ -686,6 +758,12 @@ function act(action) {
     const jump = { play: 5, library: 14 }[tab]; // in the library that is two rows
     const all = jump ? [...document.querySelectorAll(tab === 'play' ? '#shelf .capsule' : '#grid .capsule')] : [];
     const at = all.includes(focused) ? focused : all.find((c) => c.dataset.title === selected);
+    if (tab === 'library' && sort === 'name' && all.length) { // by letter; everything that is not one counts as the first
+      const letter = (c) => { const l = c.dataset.title[0].toUpperCase(); return l >= 'A' && l <= 'Z' ? l : '#'; };
+      const first = all.filter((c, i) => !i || letter(c) !== letter(all[i - 1]));
+      const now = first.findLastIndex((c) => all.indexOf(c) <= all.indexOf(at));
+      return focus(first[Math.max(0, Math.min(first.length - 1, now + step))]);
+    }
     if (all.length) focus(all[Math.max(0, Math.min(all.length - 1, all.indexOf(at) + step * jump))]);
   } else if (action === 'start') go(tab === 'settings' ? 'play' : 'settings');
 }

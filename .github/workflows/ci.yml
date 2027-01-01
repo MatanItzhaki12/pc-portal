@@ -57,7 +57,7 @@ jobs:
         run: ./build.sh
       - name: Publish the release
         run: |
-          files=(dist/*.tar.gz dist/SHA256SUMS)
+          files=(dist/*.tar.gz dist/SHA256SUMS dist/pc-portal-installer.py dist/Install.PC.Portal.desktop)
           if gh release view "v$VERSION" >/dev/null 2>&1; then
             gh release upload "v$VERSION" "${files[@]}" --clobber
           else

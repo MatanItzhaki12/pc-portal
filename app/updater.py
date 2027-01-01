@@ -36,6 +36,9 @@ class Rejected(Exception):
     pass
 
 
+show = None  # called with a percentage while something downloads
+
+
 def number(version):
     return tuple(map(int, version.split(".")))
 
@@ -135,9 +138,12 @@ def engine_version(folder):
 def update_engine(config, remote=REMOTE):
     """Install the newest engine. Returns what to tell the user. The old one stays until the new one starts."""
     offer = fetch_engine(remote)
+    here, tmp, old = (config / n for n in ("engine", "engine.tmp", "engine.previous"))
+    if not (here / "pc-portal-engine").exists() and (old / "pc-portal-engine").exists():  # better an old one than none
+        shutil.rmtree(here, ignore_errors=True)
+        old.rename(here)
     if not offer:
         return "No connection to GitHub"
-    here, tmp, old = (config / n for n in ("engine", "engine.tmp", "engine.previous"))
     if engine_version(here) == offer["version"]:
         return "Up to date"
     archive = config / "engine.tar.gz"
@@ -182,8 +188,15 @@ def download(url, file, expected):
             with urllib.request.urlopen(request, timeout=30) as r:
                 offset = have if getattr(r, "status", None) == 206 else 0
                 with open(file, "ab" if offset else "wb") as f:
-                    shutil.copyfileobj(r, f)
-                length = r.headers.get("Content-Length")
+                    length = r.headers.get("Content-Length")
+                    done, said = 0, -1
+                    while block := r.read(1 << 18):
+                        f.write(block)
+                        done += len(block)
+                        percent = done * 100 // int(length) if length else 0
+                        if show and percent != said:
+                            said = percent
+                            show(percent)
         except urllib.error.HTTPError as e:
             if e.code == 416:  # the part is not a prefix of this file: start again next time
                 file.unlink()
@@ -241,6 +254,8 @@ def main():
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pc-portal"
     remote = os.environ.get("PCP_UPDATE_REMOTE", REMOTE)
     if sys.argv[1:2] == ["engine"]:  # the last line is shown in Settings
+        global show
+        show = lambda percent: print(f"Downloading, {percent}%", flush=True)
         try:
             print(update_engine(config, remote))
         except (urllib.error.URLError, TimeoutError, ConnectionError):

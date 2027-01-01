@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install PC Portal
+Comment=Installs, repairs or removes PC Portal
+Exec=bash -c 'f=$(mktemp) && curl -fsSL https://github.com/MatanItzhaki12/pc-portal/releases/latest/download/pc-portal-installer.py -o "$f" && python3 "$f" || zenity --error --title="PC Portal" --text="PC Portal was not installed. Check your internet connection and try again."; rm -f "$f"'
+Icon=applications-games
+Terminal=false
+Categories=Game;

@@ -183,8 +183,8 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await snap('library');
   await press('y');
   await until(`state.games.some((g) => g.favourite)`);
-  assert.deepEqual(await js(`(() => { const first = []; for (let i = 0; i < 3; i++) { nextSort(); first.push(SORTS[sort] + ': ' + found()[0].title); } return first; })()`),
-    ['Last played: Night Courier', 'Most played: A Very Long Game Title: The Definitive Anniversary Edition', 'A to Z: A Very Long Game Title: The Definitive Anniversary Edition']);
+  assert.deepEqual(await js(`(() => { const first = []; for (let i = 0; i < 4; i++) { nextSort(); first.push(SORTS[sort] + ': ' + found()[0].title); } return first; })()`),
+    ['Last played: Night Courier', 'Most played: A Very Long Game Title: The Definitive Anniversary Edition', 'Newest: A Very Long Game Title: The Definitive Anniversary Edition', 'A to Z: A Very Long Game Title: The Definitive Anniversary Edition']);
   const before = await js('selected');
   await js('surprise(); true');
   assert.deepEqual([await js('tab'), await focused(), (await js('selected')) !== before], ['game', 'Play', true]);
@@ -271,6 +271,38 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   // An address on the keypad
   await press('start');
   await until(text('Helper at home'));
+
+  // A new Deck: the walk through from the first page to the last
+  const settings = await js('JSON.stringify(state.settings)');
+  w.set({ paired: false, ts: 'Stopped' });
+  await js(`send('forgetPc'); step = 'welcome'; true`);
+  await until(text('Welcome to PC Portal'));
+  await snap('setup-welcome');
+  await press('a');
+  await until(text('Which one is your PC'));
+  await snap('setup-pc');
+  await press('a');
+  await until(text('Say hello to your PC'));
+  await snap('setup-pair');
+  await press('a');
+  await until(`!!document.querySelector('.pin') || step === 'games'`);
+  w.set({ paired: true });
+  await until(`step === 'games' && !state.scan?.busy`);
+  await sleep(400);
+  await snap('setup-games');
+  await press('a');
+  await until(text('Ready to play anywhere'));
+  await snap('setup-away');
+  await press('b');
+  await until(`step === 'games'`);
+  await press('a');
+  await press('a');
+  await until(text('All set'));
+  await snap('setup-done');
+  await press('a');
+  await until(`!state.setup && tab === 'play' && document.querySelector('#overlay').hidden`);
+  await js(`send('save', { ...${settings}, pcAway: '' }); go('settings'); true`);
+  await until(`state.pc === 'on' && !state.measuring`);
 
   // Tailscale as an extension: explanation, password on the keys, QR code; then finding the PC
   w.set({ ts: 'NeedsLogin', qr: true });

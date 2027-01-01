@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""PC Portal helper for the NAS. GET /ping, GET /speed?mb=N, GET /library/<file>, POST /wake,
+"""PC Portal helper for the NAS. GET /ping, GET /speed?mb=N, GET /library/<file>, GET /info, POST /wake,
 POST /rescan (remembers the time; GET /rescan tells it to whatever keeps the game list).
 
 PC_PORTAL_BIND: comma separated addresses to listen on (LAN and Tailscale).
 PC_PORTAL_PC_MAC: the PC to wake. PC_PORTAL_BROADCAST: the LAN's broadcast address.
 """
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -57,6 +58,10 @@ def send_wake():
             raise OSError("no broadcast could be sent")
 
 
+def bound():
+    return [a.strip() for a in os.environ.get("PC_PORTAL_BIND", "").split(",") if a.strip()]
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15  # a stuck client must not hold the speed test
 
@@ -72,6 +77,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/ping":
             return self.reply(200, b"pong")
+        if url.path == "/info":  # the setup screen fills in both addresses with this
+            return self.reply(200, json.dumps({"app": "pc-portal", "addresses": bound()}).encode())
         if url.path == "/rescan":
             return self.reply(200, str(asked).encode())
         wanted = LIBRARY_FILE.fullmatch(url.path)
@@ -152,7 +159,7 @@ def serve(address, port=PORT, retry=10, ready=None):
 
 def main():
     configure(os.environ)
-    addresses = [a.strip() for a in os.environ.get("PC_PORTAL_BIND", "").split(",") if a.strip()]
+    addresses = bound()
     if not addresses or any(a in ("0.0.0.0", "::") for a in addresses):
         sys.exit("Set PC_PORTAL_BIND to the LAN and Tailscale addresses (not 0.0.0.0).")
     threads = [threading.Thread(target=serve, args=(a,), daemon=True) for a in addresses]

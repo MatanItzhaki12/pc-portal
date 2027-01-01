@@ -287,17 +287,21 @@ async function each(items, fn, atOnce = 4) {
 }
 
 // Every PC with Sunshine in this network: [{host, name}].
-async function findPcs(port, proc, hosts) {
+// And the helper, which knows its own address in Tailscale: {home, away}.
+async function findPcs(port, proc, hosts, nasPort) {
   const found = [];
+  let helper = null;
   if (!hosts) {
     const own = (os.networkInterfaces()[defaultRoute(proc)?.iface] || []).find((a) => a.family === 'IPv4')?.address;
     hosts = own ? Array.from({ length: 254 }, (_, i) => own.replace(/\d+$/, i + 1)) : [];
   }
   await each(hosts, async (host) => {
-    const info = await serverInfo(host, port, null, 1000);
+    const [info, about] = await Promise.all([serverInfo(host, port, null, 1000),
+      request(`http://${host}:${nasPort}/info`, { timeout: 1000, limit: 2000 }).then((r) => JSON.parse(String(r.body)), () => null)]);
     if (info) found.push({ host, name: info.name || host });
+    if (about?.app === 'pc-portal') helper ||= { home: host, away: (about.addresses || []).map(String).find((a) => a !== host) || '' };
   }, 64);
-  return found;
+  return { list: found, helper };
 }
 
 // ---- Moonlight ----
@@ -342,7 +346,10 @@ function battery(sys) {
   const bat = names.find((n) => /^BAT/.test(n));
   if (!bat) return null;
   const percent = parseInt(read(path.join(dir, bat, 'capacity')), 10);
-  return Number.isFinite(percent) ? { percent, charging: /^(Charging|Full)/.test(read(path.join(dir, bat, 'status'))) } : null;
+  const number = (...names) => names.map((n) => parseInt(read(path.join(dir, bat, n)), 10)).find((n) => n > 0) || 0;
+  const charging = /^(Charging|Full)/.test(read(path.join(dir, bat, 'status')));
+  const hours = charging ? 0 : number('charge_now', 'energy_now') / (number('current_now', 'power_now') || Infinity);
+  return Number.isFinite(percent) ? { percent, charging, minutes: Math.round((hours * 60) / 10) * 10 || null } : null;
 }
 
 // 0 to 4 bars, or null when not on Wi-Fi.

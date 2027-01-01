@@ -72,7 +72,10 @@ class Portal {
     const saved = readJson(this.file('settings.json'));
     this.settings = { ...DEFAULTS };
     for (const k of Object.keys(DEFAULTS)) if (typeof saved[k] === 'string' && valid(k, saved[k])) this.settings[k] = saved[k];
-    this.lib = { apps: [], lastPlayed: {}, minutes: {}, favourites: [], launcher: {}, modes: {}, hidden: [], links: {}, meta: {}, homeRouter: '', menuHints: 0, sounds: true, stats: false, calm: false, swap: false, combo: COMBOS[0], buttons: {}, mode: 'auto', ...readJson(this.file('library.json')) };
+    this.lib = { apps: [], lastPlayed: {}, minutes: {}, favourites: [], launcher: {}, modes: {}, hidden: [], links: {}, meta: {}, seen: {}, warm: false, homeRouter: '', menuHints: 0, sounds: true, stats: false, calm: false, swap: false, combo: COMBOS[0], buttons: {}, mode: 'auto', ...readJson(this.file('library.json')) };
+    this.changes = readJson(path.join(__dirname, 'changes.json'));
+    if (this.lib.setupDone === undefined) this.lib.setupDone = !!this.settings.pcHost; // the walk through is for new ones
+    if (!fs.existsSync(this.file('library.json'))) this.lib.changesSeen = this.changes.id;
     if (!this.lib.autoSeen) Object.assign(this.lib, { autoSeen: true, mode: 'auto' }); // once, when auto is new to this device
     this.ts = new Tailscale({
       bin: this.o.tailscale, marker: this.file('tailscale-owned'),
@@ -80,7 +83,7 @@ class Portal {
     });
     this.state = {
       away: null, online: true, pc: 'checking', runningId: 0, paired: null, pairing: null, busy: null, error: null,
-      login: null, left: false, scan: null, found: null, ts: { kind: null }, measuring: false, link: null, external: false, battery: null, wifi: null, band: null,
+      login: null, left: false, scan: null, found: null, ts: { kind: null }, pcName: '', report: null, measuring: false, link: null, external: false, battery: null, wifi: null, band: null,
       version: this.o.version, update: this.stagedVersion(), engine: this.engineVersion(), updates: {},
     };
     try { this.pictures = new Set(fs.readdirSync(this.file('art'))); } catch { this.pictures = new Set(); }
@@ -117,7 +120,8 @@ class Portal {
       ...s, games: games.length ? games : tiles.some(shown) ? tiles.filter(shown) : tiles, screens: games.length ? tiles.filter((t) => !all.includes(t)) : [],
       hidden: all.filter((t) => this.lib.hidden.includes(t.title)).map((t) => t.title),
       combo: COMBOS.includes(this.lib.combo) ? this.lib.combo : COMBOS[0], buttons: { ...BUTTONS, ...this.lib.buttons },
-      helper: !!this.nas(), canPowerOff: s.pc === 'on' && !!this.powerApp, sounds: this.lib.sounds, stats: this.lib.stats, calm: this.lib.calm, swap: this.lib.swap, mode: this.lib.mode, settings: this.settings, missing: this.missing,
+      helper: !!this.nas(), setup: !this.lib.setupDone, warm: this.lib.warm, news: this.lib.changesSeen === this.changes.id ? null : this.changes.text,
+      played: Object.values(this.lib.minutes).reduce((a, b) => a + b, 0), pinPage: this.settings.pcHost && `https://${this.settings.pcHost}:47990/pin`, canPowerOff: s.pc === 'on' && !!this.powerApp, sounds: this.lib.sounds, stats: this.lib.stats, calm: this.lib.calm, swap: this.lib.swap, mode: this.lib.mode, settings: this.settings, missing: this.missing,
       plan: plan(this.lib.mode, s.link, away, this.o.screen()),
       words: Object.fromEntries(MODES.map((m) => [m, plan(m, s.link, away, this.o.screen()).words])),
     };
@@ -133,7 +137,7 @@ class Portal {
       const title = m.title || app.name;
       const t = tiles.get(title) || {
         title, art: null, hero: null, logo: null, genre: m.genre || '', pad: m.pad || '', launchers: [], mode: this.lib.modes[title] || null,
-        last: 0, minutes: 0, running: false, favourite: this.lib.favourites.includes(title),
+        last: 0, minutes: 0, added: 0, running: false, favourite: this.lib.favourites.includes(title),
       };
       t.launchers.push({ id: app.id, app: app.name, name: m.variant || '' });
       t.art ||= app.art;
@@ -141,6 +145,7 @@ class Portal {
       t.logo ||= this.cached(m.logo);
       t.last = Math.max(t.last, this.lib.lastPlayed[app.name] || 0);
       t.minutes += this.lib.minutes[app.name] || 0;
+      t.added = Math.max(t.added, this.lib.seen[app.name] || 0);
       if (app.id && app.id === this.state.runningId) { t.running = true; t.runningId = app.id; }
       tiles.set(title, t);
     }
@@ -221,7 +226,7 @@ class Portal {
     this.updating = true;
     const tell = (text) => this.set({ updates: { ...this.state.updates, [what]: text }, engine: this.engineVersion() });
     tell(what === 'engine' ? 'Getting the newest' : 'Looking');
-    const r = await sys.run('python3', [this.o.updater, ...(what === 'engine' ? ['engine'] : [])], { timeout: 20 * 60000 });
+    const r = await sys.run('python3', [this.o.updater, ...(what === 'engine' ? ['engine'] : [])], { timeout: 20 * 60000, onText: (t, log) => { const m = !log && t.match(/Downloading, \d+%/g); if (m) tell(m.at(-1)); } });
     this.updating = false;
     this.state.update = this.stagedVersion();
     tell(what === 'engine' ? r.out.trim().split('\n').pop() || 'Could not update' : /skipped/.test(r.out) ? 'Could not update' : 'Up to date');
@@ -255,7 +260,7 @@ class Portal {
   }
 
   option(name) {
-    if (!['sounds', 'stats', 'calm', 'swap'].includes(name)) return;
+    if (!['sounds', 'stats', 'calm', 'swap', 'warm'].includes(name)) return;
     this.lib[name] = !this.lib[name];
     this.saveLib();
     this.set({});
@@ -389,7 +394,38 @@ class Portal {
   async findPc() {
     if (this.state.found?.busy) return;
     this.set({ found: { busy: true, list: [] } });
-    this.set({ found: { list: await sys.findPcs(this.o.pcPort, this.o.proc, this.o.scanHosts) } });
+    const { list, helper } = await sys.findPcs(this.o.pcPort, this.o.proc, this.o.scanHosts, this.o.nasPort);
+    if (helper && !this.settings.nasHome && valid('nasHome', helper.home) && valid('nasAway', helper.away)) {
+      const found = { nasHome: helper.home, nasAway: this.settings.nasAway || helper.away };
+      Object.assign(this.settings, found);
+      writeJson(this.file('settings.json'), { ...readJson(this.file('settings.json')), ...found });
+    }
+    this.set({ found: { list } });
+  }
+
+  finishSetup() { this.lib.setupDone = true; this.lib.changesSeen = this.changes.id; this.saveLib(); this.set({}); }
+
+  newsRead() { this.lib.changesSeen = this.changes.id; this.saveLib(); this.set({}); }
+
+  // Start over with another PC. Games, play times and the helper stay as they are.
+  async forgetPc() {
+    if (this.state.busy || this.state.external) return;
+    Object.assign(this.settings, { pcHost: '', pcMac: '', pcAway: '' });
+    writeJson(this.file('settings.json'), { ...readJson(this.file('settings.json')), pcHost: '', pcMac: '', pcAway: '' });
+    Object.assign(this.lib, { apps: [], setupDone: false });
+    this.saveLib();
+    Object.assign(this.state, { paired: null, found: null, runningId: 0, pcName: '', error: null });
+    await this.connect();
+  }
+
+  // For a bug report: what the app knows, without addresses or names of games.
+  writeReport() {
+    const s = this.state;
+    const facts = { version: this.o.version, engine: this.engineVersion(), pc: s.pc, paired: s.paired, away: s.away, online: s.online, band: s.band, link: s.link, games: this.lib.apps.length,
+      mode: this.lib.mode, tailscale: s.ts, helper: !!this.nas(), error: s.error, lastEngineMessage: this.said || null, screen: this.o.screen(), updateLog: sys.read(this.file('update.log')).slice(-2000) };
+    const text = JSON.stringify(facts, null, 2).replace(/\b(\d{1,3}\.){3}\d{1,3}\b/g, '(address)').replace(/\b([0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/gi, '(address)');
+    const file = path.join(this.o.reportDir || process.env.HOME || this.o.dir, 'pc-portal-report.txt');
+    try { fs.writeFileSync(file, text + '\n'); this.set({ report: `Saved as ${path.basename(file)} in your home folder` }); } catch (e) { this.set({ report: `Could not save it: ${e.code}` }); }
   }
 
   // ---- Tailscale, an extension the user can add ----
@@ -397,7 +433,8 @@ class Portal {
   async tsInfo() {
     const { state } = await this.ts.status();
     const kind = !this.ts.bin ? null : this.ts.ours ? 'ours' : 'other';
-    this.set({ ts: { kind, signedIn: ['Running', 'Stopped', 'Starting'].includes(state), broken: !!kind && state === 'Unavailable', version: kind ? await this.ts.version() : null } });
+    const password = (await sys.run('passwd', ['-S'], { timeout: 3000 })).out.split(' ')[1]; // NP: none was ever set
+    this.set({ ts: { kind, noPassword: password === 'NP', signedIn: ['Running', 'Stopped', 'Starting'].includes(state), broken: !!kind && state === 'Unavailable', version: kind ? await this.ts.version() : null } });
   }
 
   // install also updates and repairs. The password goes to sudo and is kept nowhere. Resolves {ok, error}.
@@ -450,8 +487,10 @@ class Portal {
   async start() {
     this.tsInfo();
     // The first start after an install: the engine is a separate download.
+    if (!fs.existsSync(this.o.engine)) this.engineTried = Date.now();
     if (!fs.existsSync(this.o.engine)) this.update('engine').then(() => { if (fs.existsSync(this.o.engine)) this.connect(); });
-    return this.connect();
+    await this.connect();
+    if (this.lib.warm && this.state.pc === 'asleep' && !this.state.error && this.lib.setupDone) this.turnOn();
   }
 
   connect() {
@@ -501,6 +540,8 @@ class Portal {
   async tick() {
     this.set({ battery: sys.battery(this.o.sys), wifi: sys.wifiBars(this.o.proc), update: this.stagedVersion() });
     this.warnBattery();
+    // The engine could not be fetched at the first start: again, now and then, until it is there.
+    if (!this.updating && !this.state.external && !fs.existsSync(this.o.engine) && Date.now() - (this.engineTried || 0) > 60000) { this.engineTried = Date.now(); this.update('engine'); }
     if (this.missing || this.state.busy || this.state.external || this.state.measuring || this.state.login || this.ticking) return;
     this.ticking = true;
     try {
@@ -544,7 +585,7 @@ class Portal {
       return this.set({ pc: await this.pcOffState(), runningId: 0 });
     }
     const wasOn = this.state.pc === 'on';
-    this.set({ pc: 'on', runningId: info.currentGame });
+    this.set({ pc: 'on', runningId: info.currentGame, pcName: info.name });
     if (!wasOn || this.appsStale || this.state.paired === null || Date.now() - this.appsAt > this.o.listAge) { await this.loadApps(info); await this.learn(); }
   }
 
@@ -567,8 +608,9 @@ class Portal {
   // Once per stream, over the game, while there is time to find a charger.
   warnBattery() {
     const b = this.state.battery;
-    if (!this.menu || this.warned || !b || b.charging || b.percent > 15) return;
-    this.warned = true;
+    const level = !b || b.charging || b.percent > 15 ? 0 : b.percent > 5 ? 1 : 2; // once at 15% and once more at 5%
+    if (!this.menu || level <= (this.warned || 0)) return;
+    this.warned = level;
     this.menu.send({ hint: true, text: `Battery at ${b.percent}%` });
   }
 
@@ -633,6 +675,8 @@ class Portal {
       app.art = have ? pathToFileURL(file).href : null;
     });
     this.lib.apps = apps;
+    const first = !Object.keys(this.lib.seen).length; // then nothing is new, or everything would be
+    for (const a of apps) this.lib.seen[a.name] ??= first ? 0 : Date.now();
     this.saveLib();
     this.set({ paired: true, pairing: null });
     this.loadPictures(); // not awaited: the games are usable without them

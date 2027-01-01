@@ -10,7 +10,7 @@ rm -rf build dist
 mkdir -p build/app/resources/app dist/branch
 
 # the app-only tree: what an update replaces
-cp -r app/{main,menu,preload,core,system,plan,tailscale}.js app/{updater,pad,tailscale_setup}.py app/package.json app/ui build/app/resources/app/
+cp -r app/{main,menu,preload,core,system,plan,tailscale}.js app/{updater,pad,tailscale_setup}.py app/package.json app/changes.json app/ui build/app/resources/app/
 sed -i "s/\"version\": \"[0-9.]*\"/\"version\": \"$VERSION\"/" build/app/resources/app/package.json
 grep -q "\"version\": \"$VERSION\"" build/app/resources/app/package.json
 cp app/pc-portal.sh build/app/
@@ -18,12 +18,14 @@ chmod 755 build/app/pc-portal.sh
 
 PYTHONDONTWRITEBYTECODE=1 python3 app/updater.py runtime dev/electron.zip build/pc-portal
 cp -r build/app/. build/pc-portal/
+mkdir build/pc-portal/art && cp art/*.png build/pc-portal/art/ # for Steam, see install/
 
 app_file="pc-portal-app-$VERSION.tar.gz"
 pack() { tar --owner=0 --group=0 --mode=u+rwX,go+rX,go-w -czf "$@"; }
 pack "dist/pc-portal-$VERSION-linux-x64.tar.gz" -C build pc-portal
 pack "dist/$app_file" -C build/app pc-portal.sh resources
 pack "dist/pc-portal-nas-helper-$VERSION.tar.gz" -C nas pc_portal_helper.py compose.yaml .env.example
+cp install/pc-portal-installer.py install/Install.PC.Portal.desktop dist/
 (cd dist && sha256sum ./*.tar.gz | sed 's# \./# #' > SHA256SUMS)
 
 # the content of the `dist` branch the Deck fetches

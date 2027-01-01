@@ -561,11 +561,11 @@ test('a low battery is said once per stream, and not while charging', async () =
   const { p, done } = await setup();
   const sent = [];
   p.menu = { send: (m) => m.hint && sent.push(m.text), stop() {} };
-  for (const battery of [{ percent: 40, charging: false }, { percent: 15, charging: true }, { percent: 15, charging: false }, { percent: 14, charging: false }]) {
+  for (const battery of [{ percent: 40, charging: false }, { percent: 15, charging: true }, { percent: 15, charging: false }, { percent: 14, charging: false }, { percent: 5, charging: false }, { percent: 4, charging: false }]) {
     p.state.battery = battery;
     p.warnBattery();
   }
-  assert.deepEqual(sent, ['Battery at 15%']);
+  assert.deepEqual(sent, ['Battery at 15%', 'Battery at 5%']);
   p.menu = null;
   await done();
 });
@@ -760,4 +760,63 @@ test('finding a PC, and optional addresses can be emptied', async () => {
   assert.equal(t.p.saveSettings({ nasHome: '' }).ok, true);
   assert.equal(t.p.saveSettings({ pcHost: '' }).ok, false);
   await t.done();
+});
+
+test('first start: setup until it is finished, the helper is found with both addresses, and another PC starts it again', async () => {
+  const t = await setup({ home: true }, (w) => only(w, {}));
+  await t.p.start();
+  assert.deepEqual([t.p.view().setup, t.p.view().news], [true, null]);
+  await t.p.findPc();
+  assert.deepEqual([t.p.view().settings.nasHome, t.p.view().settings.nasAway], ['127.0.0.1', '100.64.0.5']);
+  t.p.saveSettings({ pcHost: '127.0.0.1' });
+  await t.p.queue;
+  assert.deepEqual([t.p.view().pc, t.p.view().paired, t.p.view().setup, t.p.view().pcName], ['on', true, true, 'PC']);
+  t.p.finishSetup();
+  assert.equal(new Portal(t.w.options).view().setup, false);
+  await t.p.forgetPc();
+  assert.deepEqual([t.p.view().setup, t.p.view().missing, t.p.view().pc, t.p.view().settings.nasHome], [true, true, 'setup', '127.0.0.1']);
+  await t.done();
+});
+
+test('an existing install gets no setup, sees the news once, and only later games are new', async () => {
+  const t = await setup({ home: true }, (w) => fs.writeFileSync(path.join(w.dir, 'config/library.json'), '{}'));
+  assert.equal(t.p.view().setup, false);
+  assert.ok(t.p.view().news.length);
+  t.p.newsRead();
+  assert.equal(new Portal(t.w.options).view().news, null);
+  await t.p.start();
+  assert.ok(t.p.view().games.every((g) => g.added === 0));
+  t.w.set({ apps: [...t.w.state().apps, ['Fresh Game', 9]] });
+  t.p.appsStale = true;
+  await t.p.refresh();
+  assert.deepEqual(t.p.view().games.filter((g) => g.added).map((g) => g.title), ['Fresh Game']);
+  await t.done();
+});
+
+test('the PC wakes by itself on opening when that is on, and the report has no addresses', async () => {
+  const t = await setup({ home: true }, (w) => { w.pcOn = false; });
+  t.p.o.reportDir = t.w.dir;
+  t.p.option('warm');
+  await t.p.start();
+  await until(() => t.p.view().pc === 'on' && !t.p.view().busy);
+  assert.ok(t.w.packets > 0);
+  t.p.said = 'no route to 192.0.2.7 02:00:00:00:00:10';
+  t.p.writeReport();
+  const text = fs.readFileSync(path.join(t.w.dir, 'pc-portal-report.txt'), 'utf8');
+  assert.ok(text.includes('no route to (address) (address)') && !/192\.0|127\.0|Hollow/.test(text));
+  await t.done();
+});
+
+test('battery: time left while it runs down', () => {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'bat-'));
+  const bat = path.join(dir, 'class/power_supply/BAT1');
+  fs.mkdirSync(bat, { recursive: true });
+  const put = (o) => Object.entries(o).forEach(([k, v]) => fs.writeFileSync(path.join(bat, k), `${v}\n`));
+  put({ capacity: 50, status: 'Discharging', charge_now: 2600000, current_now: 1300000 });
+  assert.deepEqual(sys.battery(dir), { percent: 50, charging: false, minutes: 120 });
+  put({ status: 'Charging' });
+  assert.equal(sys.battery(dir).minutes, null);
+  put({ status: 'Discharging', current_now: 0 });
+  assert.equal(sys.battery(dir).minutes, null);
+  fs.rmSync(dir, { recursive: true });
 });

@@ -63,6 +63,13 @@ class Helper(unittest.TestCase):
             finally:
                 helper.LIBRARY = old
 
+    def test_info_names_its_addresses(self):
+        import json
+        import os
+        os.environ["PC_PORTAL_BIND"] = "192.0.2.5, 192.0.2.105"
+        self.addCleanup(os.environ.pop, "PC_PORTAL_BIND")
+        self.assertEqual(json.loads(self.get("/info")[1]), {"app": "pc-portal", "addresses": ["192.0.2.5", "192.0.2.105"]})
+
     def test_rescan_is_remembered_once(self):
         helper.asked = 0.0
         self.assertEqual(self.get("/rescan"), (200, b"0.0"))

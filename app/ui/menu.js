@@ -57,7 +57,7 @@ function draw() {
   $('#sure').textContent = sure ? 'Unsaved is lost. Press again' : '';
   if (!view) return;
   $('#time').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  $('#power').textContent = view.battery ? `${view.battery.percent}%${view.battery.charging ? ' charging' : ''}` : '';
+  $('#power').textContent = view.battery ? `${view.battery.percent}%${view.battery.charging ? ' charging' : view.battery.minutes ? `, ${view.battery.minutes < 60 ? '' : `${Math.floor(view.battery.minutes / 60)} h `}${view.battery.minutes % 60} min left` : ''}` : '';
   $('#game').textContent = view.title;
   $('#combo').replaceChildren(...(KEYS[view.combo] || KEYS['start+select']).map((k) => Object.assign(document.createElement('span'), { className: 'key', textContent: k })));
   $('#stats').textContent = view.stats ? 'On' : 'Off';

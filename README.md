@@ -11,23 +11,23 @@ computer that is always on.
 
 ## Install on the Deck
 
-Take `pc-portal-<version>-linux-x64.tar.gz` from the latest release:
+1. On the PC, install [Sunshine](https://app.lizardbyte.dev) and give it a user name and password.
+2. On the Deck, hold the power button and choose Switch to Desktop.
+3. Download [Install PC Portal](https://github.com/MatanItzhaki12/pc-portal/releases/latest/download/Install.PC.Portal.desktop)
+   and double-click it. If the browser added `.download` to its name, remove that first. Choose Execute or Continue if asked.
+4. Return to Gaming Mode and open PC Portal in your library, under Non-Steam.
 
-    tar -xzf pc-portal-<version>-linux-x64.tar.gz -C /home/deck
+Or in a terminal:
 
-In Desktop Mode, Steam: Add a Non-Steam Game, then set
+    curl -fsSL https://github.com/MatanItzhaki12/pc-portal/releases/latest/download/pc-portal-installer.py | python3 - --yes
 
-- Target: `"/home/deck/pc-portal/pc-portal.sh"`
-- Start in: `"/home/deck/pc-portal/"`
-- Launch options: empty. Compatibility tool: none.
-- Controller layout: a Gamepad template.
-
-Always start `pc-portal.sh`, not the `pc-portal` binary: the script updates the app and puts Tailscale back after a crash.
+The installer takes the newest release, checks its SHA-256, installs to `~/pc-portal`, and adds PC Portal to Steam with its
+pictures. It needs no password. Start it again to repair or remove PC Portal (`--uninstall` in a terminal).
 
 ## First start
 
-PC Portal looks for PCs with Sunshine in your network. Choose yours, then type the PIN it shows on Sunshine's PIN page.
-The games are the ones in Sunshine's own list.
+PC Portal walks you through it: it finds your PC, pairs with it (four digits that you type on Sunshine's PIN page), shows the
+games in Sunshine's list, and can set up Tailscale for playing away from home.
 
 Everything can be changed in Settings. It is stored in `~/.config/pc-portal/settings.json`, where only `pcHost` is needed:
 
