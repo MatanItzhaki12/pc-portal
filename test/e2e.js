@@ -308,7 +308,7 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   w.set({ ts: 'NeedsLogin', qr: true });
   await js(`state.ts = { kind: null }; render(); focus(document.querySelector('[data-row=ts-setup]')); true`);
   await snap('ts-setup');
-  await press('a');
+  await js(`state.ts = { kind: null }; render(); document.querySelector('[data-row=ts-setup]').click(); true`); // in one go: news from the app would undo it
   await until(text('Play away from home'));
   await snap('ts-intro');
   await press('a');
