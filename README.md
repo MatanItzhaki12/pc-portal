@@ -59,6 +59,10 @@ Add an application named `PC Portal Shut Down` in Sunshine with the command
 
 ## NAS helper
 
+The Rescan button sends `POST /rescan`, and the helper only remembers the time. A script of your own that knows the PC reads
+it with `GET /rescan`, updates Sunshine's list and writes `library/rescan.json`:
+`{"asked": <that time>, "done": true, "added": [], "removed": []}`, or a `note` to show instead.
+
 Unpack `pc-portal-nas-helper-<version>.tar.gz` on the NAS, copy `.env.example` to `.env`, fill it in and run
 `docker compose up -d`. It listens on the two addresses given, port 47900.
 

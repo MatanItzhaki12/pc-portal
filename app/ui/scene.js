@@ -1,6 +1,6 @@
 'use strict';
 // Everything moving in the app is drawn here, on a 320 x 200 grid that the screen shows four times as large.
-// Scene.show({ kind, progress, image }) picks the scene; kinds: room, game, connect, wake, arrive, close, off.
+// Scene.show({ kind, progress, image }) picks the scene; kinds: room, game, connect, arrive, leave, gate, wake, close, off.
 const Scene = (() => {
   let W = 320;
   let H = 200;
@@ -163,7 +163,7 @@ const Scene = (() => {
     }
   }
 
-  // One picture in three cuts: art behind a portal, wide for a screen, back as the wall of a game's page. The browser
+  // One picture in three cuts: art behind a portal, full for a whole screen, back as the wall of a game's page. The browser
   // averages when it shrinks, so they read as pixel art. Kept, so going back and forth shows them at once.
   const pictures = new Map();
   const BACK = 138;
@@ -177,7 +177,7 @@ const Scene = (() => {
   }
   function get(url) {
     if (!pictures.has(url)) {
-      const mine = { url, art: null, wide: null, back: null };
+      const mine = { url, art: null, full: null, back: null };
       pictures.set(url, mine);
       if (pictures.size > 60) pictures.delete(pictures.keys().next().value);
       const img = new Image();
@@ -185,10 +185,10 @@ const Scene = (() => {
         img.onerror = () => { pictures.delete(url); done(); };
         img.onload = () => {
           mine.art = shrink(img, 96, 120);
-          mine.wide = shrink(img, 320, BACK);
+          mine.full = shrink(img, 320, 200);
           const b = mine.back = new OffscreenCanvas(320, BACK);
           const x = b.getContext('2d');
-          x.drawImage(mine.wide, 0, 0);
+          x.drawImage(shrink(img, 320, BACK), 0, 0);
           for (let i = 0; i < 80; i++) { x.fillStyle = `rgba(7, 9, 15, ${Math.max(0.3, 0.88 - i * 0.0113)})`; x.fillRect(i * 4, 0, 4, BACK); }
           for (let y = 0; y < 24; y++) { x.fillStyle = `rgba(7, 9, 15, ${0.6 - y * 0.025})`; x.fillRect(0, y, 320, 1); }
           x.fillStyle = C.k;
@@ -296,61 +296,41 @@ const Scene = (() => {
   const PLAY = [236, 76, 43, 56];
   const ease = (t) => 1 - (1 - t) ** 3;
 
-  // What the PC shows: the game, or Windows when there is no picture of it.
-  function screenOf(x, y, w, h) {
-    if (picture?.wide) return ctx.drawImage(picture.wide, x, y, w, h);
-    px(x, y, w, h, C.u);
-    px(x + w * 0.1, y + h * 0.15, Math.ceil(w * 0.4), Math.ceil(h * 0.45), C.B);
-    px(x + w * 0.4, y + h * 0.35, Math.ceil(w * 0.45), Math.ceil(h * 0.4), C.w);
-    px(x, y + h * 0.9, w, Math.ceil(h * 0.1), C.k);
-    return undefined;
+  // What the PC shows: the game, or Windows when there is no picture of it. The whole screen, h rows of it.
+  function pcScreen(light = 1, h = H) {
+    const y = GATE[1] - (GATE[1] * h) / H;
+    px(0, 0, W, H, C.k);
+    ctx.globalAlpha = light;
+    if (picture?.full) ctx.drawImage(picture.full, 0, y, W, h);
+    else {
+      px(0, y, W, h, C.u);
+      for (const [a, b, w, t, c] of [[118, 44, 52, 34, 'B'], [144, 62, 56, 38, 'w'], [144, 62, 56, 5, 'b']]) px(a, y + (b * h) / H, w, (t * h) / H, C[c]);
+    }
+    ctx.globalAlpha = 1;
   }
 
-  // The room on the other side, with the PC's monitor in it. lit: 1 on, 0 folded to a line.
-  function otherSide(cx, cy, rx, ry, lit = 1) {
-    within(cx, cy, rx, ry, () => {
-      px(cx - rx, cy - ry, rx * 2 + 1, ry * 2 + 1, '#1c0f07');
-      for (let y = cy - ry; y < cy + 24; y += 12) px(cx - rx, y, rx * 2 + 1, 1, '#2c180b');
-      px(cx - rx, cy + 24, rx * 2 + 1, ry, '#120a05');
-      px(cx - rx, cy + 24, rx * 2 + 1, 1, C.r);
-      px(cx - 34, cy - 30, 68, 46, C.k);
-      px(cx - 33, cy - 29, 66, 44, C.l);
-      px(cx - 31, cy - 27, 62, 38, C.k);
-      const h = Math.max(1, Math.round(36 * lit));
-      if (lit > 0.1) screenOf(cx - 30, cy - 8 - h / 2, 60, h);
-      else if (lit > 0) px(cx - 30 * lit * 10, cy - 8, 60 * lit * 10, 1, C.w);
-      for (let y = cy - 26; lit > 0.1 && y < cy + 10; y += 3) px(cx - 30, y, 60, 1, 'rgba(7, 9, 15, .18)'); // the tube's lines
-      px(cx - 30, cy - 26 + ((tick * 1.5) % 36), 60, 2, lit > 0.9 ? 'rgba(244, 247, 255, .22)' : 'transparent');
-      px(cx - 5, cy + 16, 10, 5, C.m);
-      px(cx - 14, cy + 21, 28, 3, C.m);
-      px(cx + 28, cy + 12, 2, 1, C.e);
-    });
-  }
-
-  const still = (rows, w, h) => once(`still ${rows[0]}${w}`, () => {
-    const c = new OffscreenCanvas(w, h);
+  // The wall with the hole in it, as a layer of its own: what is behind the hole is whatever was drawn before, and in
+  // the window over the stream that is the real PC. zoom 1 shows the whole wall, at NEAR the hole is larger than the screen.
+  const NEAR = 4.4;
+  let layer;
+  function wallWithHole([x, y, rx, ry], { zoom = 1, ramp = BLUE, open = 1, more = null, robotAt = 222 } = {}) {
+    layer ||= new OffscreenCanvas(W, H).getContext('2d');
     const keep = ctx;
-    ctx = c.getContext('2d');
-    sprite(rows, 0, 0);
+    ctx = layer;
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(wall, 0, 0);
+    halo(x, y, rx, ry, ramp, open);
+    more?.();
+    waiting(robotAt, FLOOR);
+    within(x, y, rx - 2, Math.max(1, Math.round((ry - 2) * open)), () => ctx.clearRect(0, 0, W, H));
+    portal(x, y, rx, ry, ramp, Math.max(0.04, open), false);
     ctx = keep;
-    return c;
-  });
-
-  // The Deck at any size, by its middle. show: 0 dark, 1 the PC's picture.
-  function flyingDeck(cx, cy, size, show, rider = true) {
-    const x = Math.round(cx - 16 * size);
-    const y = Math.round(cy - 6 * size);
-    if (rider) ctx.drawImage(still(ROBOT, 12, 12), Math.round(cx - 4 * size), Math.round(y - 7.4 * size), Math.round(8 * size), Math.round(8 * size));
-    ctx.drawImage(still(DECK, 32, 12), x, y, Math.round(32 * size), Math.round(12 * size));
-    const at = [Math.round(x + 7 * size), Math.round(y + size), Math.round(18 * size), Math.round(8 * size)];
-    if (show >= 1) return screenOf(...at);
-    px(...at, C.k);
-    const n = Math.floor(show * 18);
-    for (let i = 0; i < n; i++) px(at[0] + i * size, at[1], Math.ceil(size), at[3], (i + Math.floor(tick / 2)) % 4 ? C.u : C.b);
-    return undefined;
+    const k = (zoom - 1) / (NEAR - 1);
+    ctx.drawImage(layer.canvas, Math.round(x + (W / 2 - x) * k - x * zoom), Math.round(y + (H / 2 - y) * k - y * zoom), Math.round(W * zoom), Math.round(H * zoom));
   }
-
-  const place = (p) => [GATE[0] + Math.sin(tick * 0.12) * 3 * (1 - p), 121 - p * 27 + Math.sin(tick * 0.2) * 1.5, 3 - p * 1.6];
+  // Slow at both ends; the same share of the way is the same feeling of speed at any size.
+  const near = (t) => NEAR ** (Math.max(0, Math.min(1, t)) ** 2 * (3 - 2 * Math.max(0, Math.min(1, t))));
+  const ZOOM = 12; // ticks
 
   function steps(p) { // twelve lights under the portal, one for each part of the way
     for (let i = 0; i < 12; i++) {
@@ -397,24 +377,44 @@ const Scene = (() => {
       for (const [d, c] of [[2, C.k], [0, hot ? C.w : ramp[3]]]) for (let j = -size; j <= size; j++) px(x - size * 0.6 + d, y - 8 + j + d, Math.round((size - Math.abs(j)) * 1.5) + 1, 1, c);
       waiting(160, FLOOR);
     },
-    // The portal you pressed comes to the middle and opens on the PC's screen. The Deck flies through it, as far as the
-    // connection has come.
+    // The portal you pressed comes to the middle and becomes a hole. Behind it the PC's screen lights up as the
+    // connection gets further.
     connect() {
       const k = glide ? ease(Math.min(1, since / 11)) : 1;
-      const [x, y, rx, ry] = GATE.map((v, i) => Math.round(glide ? glide.from[i] + (v - glide.from[i]) * k : v));
-      if (glide?.back && k < 1) { ctx.globalAlpha = 1 - k; ctx.drawImage(glide.back, 0, 0); ctx.globalAlpha = 1; }
-      const open = glide ? 1 : Math.min(1, since / 8);
-      const p = shown;
-      const [dx, dy, size] = place(p);
-      halo(x, y, rx, ry, BLUE, open);
-      const rise = (1 - ease(Math.min(1, since / 14))) * 90; // the Deck comes up from below
-      otherSide(x, y, rx - 2, Math.max(1, Math.round((ry - 2) * open)));
-      const through = p > 0.5;
-      const ring = () => portal(x, y, rx, ry, BLUE, Math.max(0.04, open), false);
-      const fly = () => flyingDeck(dx, dy + rise, size, p * 0.95);
-      if (through) { within(x, y, rx - 2, ry - 2, fly); ring(); } else { ring(); fly(); }
-      if (Math.abs(p - 0.5) < 0.05) for (let i = 0; i < 14; i++) px(x + Math.cos(i * 0.45) * (rx + 4 + (tick * 3) % 9), y + Math.sin(i * 0.45) * (ry + 3 + (tick * 3) % 9), 2, 2, C.B);
-      steps(p);
+      const at = GATE.map((v, i) => Math.round(glide ? glide.from[i] + (v - glide.from[i]) * k : v));
+      pcScreen(0.12 + shown * 0.8);
+      const roll = (tick * 4) % (H + 60);
+      px(0, roll - 30, W, 14, 'rgba(244, 247, 255, .10)'); // the picture is not steady yet
+      for (let y = 0; y < H; y += 3) px(0, y, W, 1, 'rgba(7, 9, 15, .28)');
+      if (shown < 0.5) for (let i = 0; i < 90; i++) px(114 + ((i * 53 + Math.floor(tick * 2) * 31) % 92), 17 + ((i * 29 + Math.floor(tick * 2) * 17) % 114), 2, 1, i % 3 ? C.m : C.g);
+      wallWithHole(at, { open: glide || scene.open ? 1 : Math.min(1, since / 8), more: () => steps(shown),
+        robotAt: glide ? Math.round(glide.robot + (222 - glide.robot) * k) : 222 });
+      if (glide?.back && k < 1) { // the game's page fades around it
+        ctx.globalAlpha = (1 - k) * 0.8;
+        const [x, y, rx, ry] = at;
+        for (let j = 0; j < BACK; j++) {
+          const w = Math.abs(j - y) < ry ? Math.ceil((rx + 3) * Math.sqrt(1 - ((j - y) / ry) ** 2)) : 0;
+          ctx.drawImage(glide.back, 0, j, x - w, 1, 0, j, x - w, 1);
+          ctx.drawImage(glide.back, x + w, j, W - x - w, 1, x + w, j, W - x - w, 1);
+        }
+        ctx.globalAlpha = 1;
+      }
+    },
+    // Into the hole, until there is no wall left. And back out.
+    arrive() {
+      pcScreen();
+      if (since < ZOOM) wallWithHole(GATE, { zoom: near(since / ZOOM), more: () => steps(1) });
+      else { ctx.globalAlpha = Math.min(0.8, (since - ZOOM) / 8); px(0, 0, W, H, C.k); ctx.globalAlpha = 1; }
+    },
+    leave() {
+      pcScreen();
+      wallWithHole(GATE, { zoom: near(1 - since / ZOOM) });
+    },
+    // The same wall over the running stream: nothing is drawn behind the hole.
+    gate() {
+      const t = since / ZOOM;
+      if (scene.way === 'in' && t >= 1) return;
+      wallWithHole(GATE, { zoom: scene.way === 'in' ? near(t) : scene.way === 'out' ? near(1 - t) : 1, more: () => steps(scene.way === 'out' ? 0 : 1) });
     },
     wake() {
       const knock = tick % 20 < 10 && tick % 4 < 2;
@@ -428,30 +428,14 @@ const Scene = (() => {
       robot(x, FLOOR + 4, { walking: false, carry: false, flip: true });
       if (knock) for (const [i, j] of [[-8, -22], [-11, -14], [-8, -6]]) px(x + i, FLOOR + j, 5, 2, C.y);
     },
-    // The Deck comes back out with the game on its screen, and grows until that screen is the real one.
-    arrive() {
-      const t = Math.min(1, since / 13);
-      const [x, y, rx, ry] = GATE;
-      const size = 1.4 * 2 ** (t * t * 4.9);
-      halo(x, y, rx, ry, BLUE);
-      otherSide(x, y, rx - 2, ry - 2);
-      const fly = () => flyingDeck(160, 94 + 6 * t + size * t, size, 1, t < 0.5);
-      if (t < 0.25) within(x, y, rx - 2, ry - 2, fly);
-      portal(x, y, rx, ry, BLUE, 1, false);
-      steps(1);
-      if (t >= 0.25) fly();
-      if (since > 11) { ctx.globalAlpha = Math.min(0.86, (since - 11) / 8); px(0, 0, W, H, C.k); ctx.globalAlpha = 1; }
-    },
-    // The PC's screen folds into a line behind the portal, and the portal waits half shut for the PC to say it is done.
+    // The PC's screen folds into a line behind the hole, and the portal waits half shut for the PC to say it is done.
     close() {
-      const [x, y, rx, ry] = GATE;
       const lit = Math.max(0, 1 - since / 9);
       const shut = since < 9 ? 1 : Math.max(0.42, 1 - (since - 9) / 14) + (since > 20 ? Math.sin(tick * 0.18) * 0.05 : 0);
-      halo(x, y, rx, ry, ORANGE, shut);
-      otherSide(x, y, rx - 2, Math.max(1, Math.round((ry - 2) * shut)), lit);
-      portal(x, y, rx, ry, ORANGE, shut, false);
-      robot(216, FLOOR, { walking: false, carry: false, flip: true, blink: tick % 50 < 2 });
-      for (let i = 0; i < 12; i++) px(118 + i * 7, FLOOR + 3, 6, 4, Math.floor(tick / 2) % 12 === i ? C.o : C.n);
+      px(0, 0, W, H, C.k);
+      if (lit > 0.05) pcScreen(1, Math.round(H * lit));
+      if (lit < 0.5 && lit > 0) px(160 - 46 * lit * 2, GATE[1], 92 * lit * 2, 2, C.w);
+      wallWithHole(GATE, { ramp: ORANGE, open: shut, more: () => { for (let i = 0; i < 12; i++) px(118 + i * 7, FLOOR + 3, 6, 4, Math.floor(tick / 2) % 12 === i ? C.o : C.n); } });
     },
     // The PC's picture folds into a line and a dot, as an old tube did, and the robot turns to sleep beside it.
     off() {
@@ -476,7 +460,8 @@ const Scene = (() => {
     wall ||= room();
     ctx.globalAlpha = 1;
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(wall, 0, 0);
+    if (scene.kind === 'gate') ctx.clearRect(0, 0, W, H);
+    else ctx.drawImage(wall, 0, 0);
     scenes[scene.kind]();
     if (old) wipe();
   }
@@ -512,10 +497,12 @@ const Scene = (() => {
     bigpicture: (x) => { x('l', 1, 3, 22, 12); x('k', 3, 5, 18, 8); x('g', 5, 8, 6, 2); x('g', 7, 6, 2, 6); x('o', 15, 9, 2, 2); x('b', 18, 7, 2, 2); x('l', 0, 12, 5, 5); x('l', 19, 12, 5, 5); },
     power: (x) => { x('o', 11, 0, 2, 9); x('o', 5, 4, 3, 2); x('o', 16, 4, 3, 2); x('o', 3, 6, 2, 7); x('o', 19, 6, 2, 7); x('o', 5, 13, 3, 2); x('o', 16, 13, 3, 2); x('o', 8, 15, 8, 2); },
     wake: (x) => { x('y', 9, 5, 6, 8); x('y', 8, 6, 8, 6); for (const [i, j] of [[11, 0], [11, 15], [3, 8], [18, 8]]) x('y', i, j, i % 2 ? 2 : 3, 2); for (const [i, j] of [[5, 2], [17, 2], [5, 14], [17, 14]]) x('O', i, j, 2, 2); },
+    rescan: (x) => { x('m', 2, 2, 14, 12); x('b', 4, 4, 4, 4); x('o', 10, 4, 4, 4); x('e', 4, 10, 4, 2); x('s', 12, 6, 8, 2); x('s', 12, 12, 8, 2); x('s', 10, 8, 2, 4); x('s', 20, 8, 2, 4); x('w', 20, 14, 2, 2); x('w', 22, 16, 2, 2); },
     test: (x) => { x('m', 2, 12, 4, 6); x('b', 8, 8, 4, 10); x('b', 14, 4, 4, 14); x('B', 20, 0, 4, 18); },
   };
 
   return {
+    kind: () => scene.kind,
     icon(element, name) {
       const c = element.getContext('2d');
       ICONS[name]((colour, x, y, w, h) => { c.fillStyle = C[colour]; c.fillRect(x, y, w, h); });
@@ -528,21 +515,21 @@ const Scene = (() => {
       draw();
     },
     show(next) {
-      if (next.kind !== scene.kind) {
+      if (next.kind !== scene.kind || next.way !== scene.way) {
         const from = scene.blank ? null : { room: HOME, game: PLAY }[scene.kind];
-        glide = next.kind === 'connect' && timer && from ? { from, back: scene.kind === 'game' ? picture?.back : null } : null;
-        if (timer && !glide && !next.blank && next.kind !== 'arrive') {
+        glide = next.kind === 'connect' && timer && from ? { from, robot: scene.kind === 'game' ? 160 : 184, back: scene.kind === 'game' ? picture?.back : null } : null;
+        if (timer && !glide && !next.blank && !['arrive', 'leave', 'gate'].includes(next.kind) && !(scene.kind === 'leave' && next.kind === 'close')) {
           const [x, y] = from || GATE;
           const c = new OffscreenCanvas(W, H);
           c.getContext('2d').drawImage(canvas, 0, 0);
           old = { canvas: c, x, y, at: tick, colour: ['wake', 'close', 'off'].includes(next.kind) ? C.o : C.b };
         }
-        since = 0;
+        since = next.done ? 99 : 0;
         if (next.kind === 'connect') shown = 0;
       }
       scene = { progress: 0, ...next };
       if ('image' in next) load(next.image);
-      if (!timer) draw();
+      if (!timer || next.done) draw();
     },
     // Standing still costs nothing: used while a game streams and when nobody has touched the Deck for a while.
     run(on) {

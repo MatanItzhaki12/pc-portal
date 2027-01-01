@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PC Portal helper for the NAS. GET /ping, GET /speed?mb=N, GET /library/<file>, POST /wake.
+"""PC Portal helper for the NAS. GET /ping, GET /speed?mb=N, GET /library/<file>, POST /wake,
+POST /rescan (remembers the time; GET /rescan tells it to whatever keeps the game list).
 
 PC_PORTAL_BIND: comma separated addresses to listen on (LAN and Tailscale).
 PC_PORTAL_PC_MAC: the PC to wake. PC_PORTAL_BROADCAST: the LAN's broadcast address.
@@ -19,12 +20,13 @@ PACKET = b""  # set by configure()
 BROADCASTS = [("255.255.255.255", 9)]
 MAX_MB = 16
 LIBRARY = os.environ.get("PC_PORTAL_LIBRARY", "/library")
-LIBRARY_FILE = re.compile(r"/library/(library\.json|[0-9a-f]{16}\.jpg|\d{1,10}\.png)")
+LIBRARY_FILE = re.compile(r"/library/(library\.json|rescan\.json|[0-9a-f]{16}\.jpg|\d{1,10}\.png)")
 CHUNK = 64 * 1024
 
 speed_lock = threading.Lock()
 wake_lock = threading.Lock()
 last_wake = 0.0
+asked = 0.0  # when a rescan of the games was asked for
 
 
 def configure(env):
@@ -70,6 +72,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/ping":
             return self.reply(200, b"pong")
+        if url.path == "/rescan":
+            return self.reply(200, str(asked).encode())
         wanted = LIBRARY_FILE.fullmatch(url.path)
         if wanted:
             try:
@@ -105,7 +109,11 @@ class Handler(BaseHTTPRequestHandler):
             speed_lock.release()
 
     def do_POST(self):
-        global last_wake
+        global last_wake, asked
+        if self.path == "/rescan":
+            if time.time() - asked > 10:
+                asked = time.time()
+            return self.reply(200, str(asked).encode())
         if self.path != "/wake":
             return self.reply(404)
         with wake_lock:

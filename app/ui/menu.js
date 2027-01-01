@@ -7,20 +7,47 @@ let sure = false; // Close game was pressed once
 
 const KEYS = { 'start+select': ['View', 'Menu'], 'l3+r3': ['L3', 'R3'], 'select+r1': ['View', 'R1'] };
 
-// The edge of a very large portal, drawn once: a moving one would cost the game frames.
-(() => {
+// The edge of a very large portal. It sweeps in with the menu, then only its seven columns of light move, a few times a
+// second: a menu that redraws the whole screen would cost the game frames.
+const door = (() => {
   const c = $('#door').getContext('2d');
   const ramp = ['#07090f', '#0c3a78', '#1670cf', '#2ea8ff', '#e6f8ff', '#2ea8ff', '#0c3a78'];
-  for (let y = 0; y < 200; y++) {
-    const edge = 316 - 120 * Math.sqrt(1 - ((y - 100) / 210) ** 2);
+  let tick = 0;
+  let at = 0; // 0 outside, 1 open
+  let to = 0;
+  let timer;
+  const edge = (y) => 316 - 120 * Math.sqrt(1 - ((y - 100) / 210) ** 2) + (1 - at) * 130;
+  const light = (y) => {
+    const x = edge(y) + Math.sin(y * 0.16 + tick * 0.5) * 1.2 + Math.sin(y * 0.31 - tick * 0.3) * 0.6;
     for (let i = 0; i < 7; i++) {
-      c.fillStyle = ramp[i];
-      c.fillRect(Math.round(edge - 7 + i + Math.sin(y * 0.16) * 0.8), y, 1, 1);
+      c.fillStyle = (y * 5 + tick * 3) % 41 < 2 && i === 4 ? '#ffffff' : ramp[i];
+      c.fillRect(Math.round(x - 7 + i), y, 1, 1);
     }
-    c.fillStyle = y % 36 < 1 ? '#0c111c' : '#141a29';
-    c.fillRect(Math.round(edge + Math.sin(y * 0.16) * 0.8), y, 130, 1);
-  }
+    return Math.round(x);
+  };
+  const draw = (whole) => {
+    for (let y = 0; y < 200; y++) {
+      const from = whole ? 0 : Math.floor(edge(y)) - 10;
+      c.clearRect(from, y, whole ? 320 : 14, 1);
+      const x = light(y);
+      c.fillStyle = y % 36 < 1 ? '#0c111c' : '#141a29';
+      c.fillRect(x, y, whole ? 320 - x : Math.max(0, from + 14 - x), 1);
+    }
+  };
+  const step = () => {
+    tick++;
+    const moving = at !== to;
+    if (moving) at = Math.abs(to - at) < 0.03 ? to : at + (to - at) * 0.38;
+    draw(moving);
+    clearTimeout(timer);
+    if (at || to) timer = setTimeout(step, at === to ? 125 : 33);
+  };
+  return (open) => { to = open ? 1 : 0; if (open && !at) at = 0.001; clearTimeout(timer); step(); };
 })();
+
+Scene.attach($('#gate'));
+
+[...$('#menu').children].forEach((e, i) => e.style.setProperty('--n', i));
 
 const inPicture = (b) => !!b.closest('#picture');
 
@@ -83,7 +110,14 @@ window.portal.onState((m) => {
     document.body.className = m.show;
     at = 0;
     sure = false;
+    if (m.show === 'menu') door(true);
   }
+  if (m.leave) { document.body.classList.add('out'); door(false); }
+  if (m.gate) {
+    document.body.className = 'gate';
+    Scene.show({ kind: 'gate', way: m.gate });
+    Scene.run(true);
+  } else if (m.show || m.gate === null) Scene.run(false);
   if (m.press) return press(m.press);
   draw();
 });

@@ -3,10 +3,10 @@ html, body { background: transparent; }
 body { display: block; position: relative; }
 body::before { display: none; }
 body > * { visibility: hidden; }
-body.menu > :not(#hint), body.hint > #hint { visibility: visible; }
+body.menu > :not(#hint, #gate), body.hint > #hint, body.gate > #gate { visibility: visible; }
 
 #scrim { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(7, 9, 15, .15) 50%, rgba(7, 9, 15, .5) 50%); }
-#door { position: absolute; inset: 0; width: 1280px; height: 800px; image-rendering: pixelated; }
+#gate, #door { position: absolute; inset: 0; width: 1280px; height: 800px; image-rendering: pixelated; }
 
 #menu { position: absolute; left: 840px; width: 408px; top: 24px; bottom: 24px; display: flex; flex-direction: column; gap: 12px; }
 #top { display: flex; justify-content: space-between; font-size: 24px; font-weight: 600; }
@@ -33,3 +33,16 @@ body.menu > :not(#hint), body.hint > #hint { visibility: visible; }
 
 #hint { position: absolute; left: 50%; top: 28px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; white-space: nowrap; background: var(--ink); padding: 12px 24px; font-size: 24px; font-weight: 600; box-shadow: 0 0 0 4px var(--blue); }
 #hint .key { min-width: 36px; height: 36px; margin: 0 4px 0 0; }
+
+/* It arrives with the edge of the portal, and leaves with it. */
+body.menu #scrim { animation: dim .2s steps(4); }
+body.menu #menu > * { animation: come .18s steps(4) backwards; }
+body.menu #menu > :nth-child(n) { animation-delay: calc(60ms + var(--n, 0) * 22ms); }
+body.out #scrim, body.out #menu { transition: opacity .12s steps(3), transform .12s steps(3); opacity: 0; }
+body.out #menu { transform: translateX(160px); }
+body.hint #hint { animation: drop .2s steps(4); }
+@keyframes come { from { transform: translateX(96px); opacity: 0; } }
+@keyframes dim { from { opacity: 0; } }
+@keyframes drop { from { transform: translate(-50%, -96px); } }
+#menu button.focus span:first-child { animation: nod .6s steps(2) infinite; }
+@keyframes nod { 50% { transform: translateX(6px); } }

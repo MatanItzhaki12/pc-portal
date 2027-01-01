@@ -55,7 +55,7 @@ class Portal {
       screen: () => ({ width: 1280, height: 800 }),
       onChange: () => {}, onFocus: () => {},
       menu: null, // (onAction) => ({ send, stop }): the menu over the stream, see menu.js
-      leaveTimeout: 6000, powerOffTimeout: 90000, closeTimeout: 20000, listAge: 5 * 60000, testAge: 10 * 60000,
+      leaveTimeout: 6000, hintDelay: 2500, powerOffTimeout: 90000, closeTimeout: 20000, listAge: 5 * 60000, testAge: 10 * 60000,
       awakePort: 135,
       ...opts,
     };
@@ -73,7 +73,7 @@ class Portal {
     });
     this.state = {
       away: null, online: true, pc: 'checking', runningId: 0, paired: null, pairing: null, busy: null, error: null,
-      login: null, measuring: false, link: null, external: false, battery: null, wifi: null, band: null,
+      login: null, left: false, scan: null, measuring: false, link: null, external: false, battery: null, wifi: null, band: null,
       version: this.o.version, update: this.stagedVersion(), engine: this.engineVersion(), updates: {},
     };
     try { this.pictures = new Set(fs.readdirSync(this.file('art'))); } catch { this.pictures = new Set(); }
@@ -159,6 +159,29 @@ class Portal {
     this.lib.favourites = f.includes(title) ? f.filter((t) => t !== title) : [...f, title];
     this.saveLib();
     this.set({});
+  }
+
+  // Look for new and deleted games now, instead of waiting for the next look by itself.
+  async rescan() {
+    if (this.scanning || this.state.busy || this.state.external || this.missing) return;
+    if (this.state.pc !== 'on') return this.set({ scan: { text: 'Turn your PC on first' } });
+    this.scanning = true;
+    this.set({ scan: { busy: true, text: 'Looking through your PC' } });
+    const r = await sys.rescan(this.nas(), this.o.nasPort, { pollMs: this.o.pollMs, onState: (s) => this.set({ scan: { busy: true, text: s.note || 'Looking through your PC' } }) });
+    const names = (list, word) => (!list?.length ? '' : `${list.length} ${word}${list.length < 3 ? `: ${list.join(', ')}` : ''}`);
+    const text = !r ? 'The NAS did not answer' : r.note || [names(r.added, 'new'), names(r.removed, 'removed')].filter(Boolean).join(', ') || 'Nothing new';
+    if (r && (r.added?.length || r.removed?.length)) {
+      // Sunshine starts again with the new list, which takes about half a minute.
+      this.set({ scan: { busy: true, text: 'Adding them on your PC' } });
+      const wanted = (apps) => r.added.every((n) => apps.some((a) => a.name === n)) && !r.removed.some((n) => apps.some((a) => a.name === n));
+      for (const end = Date.now() + 90000; Date.now() < end && !this.closed && !this.state.busy; await sys.sleep(this.o.pollMs)) {
+        this.appsStale = true;
+        await this.serial(() => this.refresh());
+        if (wanted(this.lib.apps)) break;
+      }
+    }
+    this.scanning = false;
+    this.set({ scan: { text } });
   }
 
   // Out of the list, or back in it. Nothing happens to the game on the PC.
@@ -247,18 +270,30 @@ class Portal {
 
   fromMenu({ action, value }) {
     if (action === 'ready') {
+      this.menuUp = true;
       this.menu?.send(this.menuView());
-      if (this.lib.menuHints < 3) {
-        this.lib.menuHints++;
-        this.saveLib();
-        this.menu?.send({ hint: true });
-      }
+      this.showHint();
     } else if (action === 'opened') this.watchLink();
     else if (action === 'closed') this.menuOpen = false;
     else if (action === 'stats') this.option('stats'); // the menu has already switched it in Moonlight
     else if (action === 'mode' && MODES.includes(value)) { this.setMode(value, this.titleOf(this.state.busy?.name || '')); this.leave('again'); }
     else if (action === 'disconnect' || action === 'close') this.leave(action);
   }
+
+  // How to open the menu, the first few times: once the game is there and nothing moves over it any more.
+  showHint() {
+    if (!this.menuUp || !this.state.busy?.connected || this.hinted || this.lib.menuHints >= 3) return;
+    this.hinted = true;
+    setTimeout(() => {
+      if (!this.menu || !this.state.busy?.connected) return;
+      this.lib.menuHints++;
+      this.saveLib();
+      this.menu.send({ hint: true });
+    }, this.o.hintDelay);
+  }
+
+  // The menu's window can also draw the portal over the live stream: show it, go in, or take it away.
+  gate(what) { if (this.menuUp) this.menu?.send({ gate: what }); }
 
   // The menu has pressed Moonlight's quit combo. This says what follows, and helps if Moonlight ignores it.
   leave(then) {
@@ -451,10 +486,14 @@ class Portal {
         if (m.event === 'searching') step(0.3, 'Found the way to your PC.');
         else if (m.event === 'app') step(0.4, 'Your PC answered.');
         else if (m.event === 'session') step(0.5, 'Starting it on your PC.');
-        else if (m.event === 'stage') step(Math.min(0.95, 0.5 + ++stages * 0.05), STAGES.find(([word]) => m.name?.toLowerCase().includes(word))?.[1] || 'Linking your PC to this Deck.');
+        else if (m.event === 'stage') {
+          if (/establishment/i.test(m.name)) this.gate('show'); // the game's window opens right after these
+          step(Math.min(0.95, 0.5 + ++stages * 0.05), STAGES.find(([word]) => m.name?.toLowerCase().includes(word))?.[1] || 'Linking your PC to this Deck.');
+        }
         else if (m.event === 'connected') {
           step(1, '', true);
-          this.menu ||= this.o.menu?.((a) => this.fromMenu(a), this.view().combo) || null; // not earlier: it would slow the start
+          this.gate('in');
+          this.showHint();
         }
         else if (['failed', 'error'].includes(m.event)) this.said = m.text;
         else if (m.event === 'stageFailed') this.said = `It stopped at: ${m.name}.`;
@@ -639,20 +678,33 @@ class Portal {
     this.warned = false;
     const started = Date.now();
     const mode = () => plan(this.modeOf(real.name), this.state.link, !!this.state.away, this.o.screen());
+    this.hinted = false;
+    this.menuUp = false;
+    this.menu = this.o.menu?.((a) => this.fromMenu(a), this.view().combo) || null;
+    this.state.left = false;
     let r;
     do { // again with other picture settings when the menu asked for that
       this.after = null;
       r = await this.moonlightRun(sys.streamArgs(this.settings.pcHost, real.name, mode(), this.lib.stats, this.lib.swap), { onText: this.follow(real.name), onChild: (c) => { this.moonlight = c; } });
       clearTimeout(this.leaving);
       this.moonlight = null;
+      if (this.after === 'again' && !this.closed) {
+        this.set({ left: true, busy: { kind: 'streaming', name: real.name, title, progress: 0.25 } });
+        await sys.sleep(150); // the app has drawn the same portal by now
+        this.gate('off');
+      }
     } while (this.after === 'again' && !this.closed);
     const asked = this.after;
-    this.menu?.stop();
+    const menu = this.menu;
     this.menu = null;
+    setTimeout(() => menu?.stop(), this.closed ? 0 : 250); // not before the app has drawn what is under it
     if (this.closed) return;
     this.o.onFocus();
     const quick = Date.now() - started < this.o.shortStream;
-    this.set({ busy: null, external: false });
+    // The menu's own ways out end with the portal on the screen; every other end is drawn by the app.
+    const closing = asked === 'close';
+    Object.assign(this.state, { left: closing || asked === 'disconnect', busy: null, external: false });
+    if (!closing) this.set({});
     if (!asked && (r.code !== 0 || quick)) {
       this.fail('The stream did not start', r.code === -1 ? 'The streaming part is missing. Get it in Settings, under Updates.'
         : this.said || 'It closed right away. Check that the PC is awake and paired.', () => this.play(appId));
@@ -662,8 +714,11 @@ class Portal {
       this.saveLib();
     }
     this.appsStale = true; // a game may have been installed or removed meanwhile
+    if (closing) { // straight on to closing, without showing the games in between
+      this.state.runningId ||= real.id;
+      return this.stopGame();
+    }
     await this.serial(() => this.refresh());
-    if (asked === 'close') await this.stopGame();
   }
 
   // The PC page: only turn it on, start nothing.

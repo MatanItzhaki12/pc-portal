@@ -60,6 +60,7 @@ function start() {
     wake: () => { portal.turnOn(); },
     powerOff: () => { portal.powerOff(); },
     mode: (m) => portal.setMode(m?.mode ?? null, m?.title ? String(m.title) : undefined),
+    rescan: () => { portal.rescan(); },
     hide: (title) => portal.hide(String(title)),
     launcher: (a) => portal.chooseLauncher(a || {}),
     retest: () => { portal.retest(); },

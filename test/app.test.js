@@ -318,24 +318,30 @@ test('menu over the stream: new picture reconnects, close game ends it on the PC
   const sent = [];
   let act;
   let stopped = 0;
+  t.p.o.hintDelay = 0;
   t.p.o.leaveTimeout = 50; // nobody presses the quit combo here, so the fallback ends Moonlight
   t.p.o.menu = (onAction) => { act = onAction; return { send: (m) => sent.push(m), stop: () => stopped++ }; };
   await t.p.start();
   const streams = () => t.w.calls('pc-portal-engine').filter((c) => c[0] === 'stream');
   const playing = t.p.play(3);
-  await until(() => act); // it starts once the picture is there
+  await until(() => act);
   act({ action: 'ready' });
-  assert.ok(sent.some((m) => m.hint));
+  await until(() => sent.some((m) => m.hint));
+  assert.deepEqual(sent.filter((m) => m.gate).map((m) => m.gate), ['show', 'in']); // the portal over the stream
   act({ action: 'opened' });
   await until(() => sent.some((m) => m.live));
   act({ action: 'closed' });
   act({ action: 'mode', value: 'performance' });
   await until(() => streams().length === 2);
+  assert.ok(sent.some((m) => m.gate === 'off'));
   assert.notEqual(streams()[0].join(), streams()[1].join());
   assert.equal(stopped, 0);
   act({ action: 'close' });
+  const from = t.views.length;
   await playing;
-  assert.equal(stopped, 1);
+  await until(() => stopped === 1);
+  const kinds = t.views.slice(from).map((v) => v.busy?.kind || '');
+  assert.equal(kinds[kinds.indexOf('stopping') - 1] || 'streaming', 'streaming'); // no look at the games before it closes
   assert.equal(t.p.view().error, null);
   assert.ok(t.w.calls('pc-portal-engine').some((c) => c[0] === 'quit'));
   await t.done();
@@ -647,5 +653,28 @@ test('pictures of games that are gone are deleted, and an unchanged state is not
   t.p.set({});
   t.p.set({});
   assert.ok(t.views.length <= n + 1);
+  await t.done();
+});
+
+test('rescan: waits for the new list, says what changed, and an old or silent NAS is no dead end', async () => {
+  const t = await setup({ home: true });
+  await t.p.start();
+  await t.p.rescan();
+  assert.equal(t.p.view().scan.text, 'The NAS did not answer');
+  let looks = 0;
+  t.w.scan = () => {
+    looks++;
+    if (looks === 1) return { asked: 5, done: true, added: ['from last time'], removed: [] };
+    if (looks === 2) return { asked: 1000, note: 'Getting the art' };
+    t.w.set({ apps: [['Desktop', 1], ['New Game', 9]] });
+    return { asked: 1000, done: true, added: ['New Game'], removed: ['Hollow Lantern'] };
+  };
+  await t.p.rescan();
+  assert.ok(t.views.some((v) => v.scan?.text === 'Getting the art'));
+  assert.equal(t.p.view().scan.text, '1 new: New Game, 1 removed: Hollow Lantern');
+  assert.deepEqual(t.p.view().games.map((g) => g.title), ['New Game']);
+  t.w.scan = () => ({ asked: 1000, done: true, added: [], removed: [] });
+  await t.p.rescan();
+  assert.equal(t.p.view().scan.text, 'Nothing new');
   await t.done();
 });

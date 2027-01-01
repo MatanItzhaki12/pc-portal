@@ -203,7 +203,7 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   // My PC
   await press('rb');
   await until(text('ms delay to home'));
-  assert.deepEqual(await js(`[...document.querySelectorAll('#screens strong')].map((e) => e.textContent)`), ['Desktop', 'Big Picture', 'Shut down PC', 'Test connection']);
+  assert.deepEqual(await js(`[...document.querySelectorAll('#screens strong')].map((e) => e.textContent)`), ['Desktop', 'Big Picture', 'Shut down PC', 'Find games', 'Test connection']);
   await snap('my-pc');
 
   // Settings: give Back another button, use it, and put all back
@@ -235,11 +235,14 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await until(`!state.busy && document.querySelector('#overlay').hidden`);
   await press('a');
   await until(text('together for the menu'));
+  const kinds = await js(`(() => { window.__kinds = []; const real = Scene.show; Scene.show = (s) => { if (__kinds.at(-1) !== s.kind) __kinds.push(s.kind); real(s); }; return true; })()`);
   await press('b');
   await press('start');
   assert.equal(await js('tab'), 'play');
   await snap('streaming');
   await until(`document.querySelector('#overlay').hidden`);
+  await until(`__kinds.at(-1) === 'room'`);
+  assert.deepEqual((await js('__kinds')).slice(-2), ['leave', 'room']); // out the way it came in
   w.set({ stepSeconds: 0 });
   assert.equal(w.calls('pc-portal-engine').filter((c) => c[0] === 'stream').length, 3);
 
@@ -363,7 +366,22 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   };
   const steer = async (...words) => { for (const word of words) { tell({ press: word }); await sleep(40); } };
   tell({ view: { title: names[5], combo: 'start+select', mode: 'balanced', words: '1280 x 800, 60 fps, 25 Mbps', stats: false, battery: { percent: 100, charging: true }, band: '5', live: { delayMs: 12, jitterMs: 21 } } });
+  // The portal over the stream: the hole is clear (the page's background shows), the wall is not
+  const pixel = async (x, y) => [...(await menu.webContents.capturePage({ x, y, width: 1, height: 1 })).toBitmap()].slice(0, 3).join();
+  tell({ gate: 'show' });
+  await sleep(300);
+  await look('gate');
+  assert.equal(await pixel(640, 300), '58,81,53');
+  assert.notEqual(await pixel(60, 300), '58,81,53');
+  tell({ gate: 'in' });
+  await sleep(1200);
+  assert.equal(await pixel(60, 300), '58,81,53');
+  tell({ gate: 'out' });
+  await sleep(1200);
+  assert.notEqual(await pixel(60, 300), '58,81,53');
+  tell({ gate: null });
   tell({ show: 'menu' });
+  await sleep(600);
   await look('menu');
   await steer('down', 'right');
   await look('menu-mode');

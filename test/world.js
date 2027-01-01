@@ -80,6 +80,8 @@ async function world(opts = {}) {
       return res.end('sent');
     }
     if (req.url === '/ping') return res.end('pong');
+    if (req.url === '/rescan' && req.method === 'POST') return res.end(String(w.scan ? 1000 : 0));
+    if (req.url === '/library/rescan.json' && w.scan) return res.end(JSON.stringify(w.scan()));
     if (req.url.startsWith('/library/')) {
       const file = w.libraryDir && path.join(w.libraryDir, path.basename(req.url));
       if (!file || !fs.existsSync(file)) res.statusCode = 404;

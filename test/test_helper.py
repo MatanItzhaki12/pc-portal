@@ -63,6 +63,14 @@ class Helper(unittest.TestCase):
             finally:
                 helper.LIBRARY = old
 
+    def test_rescan_is_remembered_once(self):
+        helper.asked = 0.0
+        self.assertEqual(self.get("/rescan"), (200, b"0.0"))
+        first = self.get("/rescan", "POST")[1]
+        self.assertGreater(float(first), 1e9)
+        self.assertEqual(self.get("/rescan", "POST")[1], first)
+        self.assertEqual(self.get("/rescan")[1], first)
+
     def test_one_speed_test_at_a_time(self):
         with helper.speed_lock:
             self.assertEqual(self.get("/speed?mb=1")[0], 429)

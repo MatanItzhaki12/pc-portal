@@ -72,7 +72,7 @@ elif action == "stream":
     if s.get("streamFails"):
         say("failed", text="Starting RTSP handshake failed")
         sys.exit(1)
-    for step in ({"event": "searching"}, {"event": "session"}, {"event": "stage", "name": "RTSP handshake"}):
+    for step in ({"event": "searching"}, {"event": "session"}, {"event": "stage", "name": "RTSP handshake"}, {"event": "stage", "name": "control stream establishment"}):
         say(**step)
         time.sleep(s.get("stepSeconds", 0))
     say("connected")

@@ -93,9 +93,11 @@ h1.long { font-size: 44px; }
 #shelf .more { flex: none; width: 132px; height: 162px; }
 
 #page-library { display: flex; flex-direction: column; }
-#filters { display: flex; gap: 16px; padding: 12px 48px 16px; flex: none; align-items: center; }
-#filters button { min-height: 44px; padding: 4px 16px; color: var(--dim); }
+#filters { display: flex; gap: 12px; padding: 12px 48px 16px; flex: none; align-items: center; }
+#filters button { min-height: 44px; padding: 4px 12px; white-space: nowrap; color: var(--dim); }
 #filters button.on { background: var(--text); color: var(--ink); }
+#scan { color: var(--text); padding: 0 48px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+#scan:empty { display: none; }
 #grid { flex: 1; min-height: 0; overflow: hidden; display: grid; grid-template-columns: repeat(7, 148px); justify-content: space-between; gap: 24px 0; align-content: start; padding: 16px 48px 30px; scroll-padding: 28px; }
 #grid .capsule { width: 148px; height: 222px; }
 #grid .none { grid-column: 1 / -1; color: var(--dim); font-size: 26px; padding: 60px 0; }
@@ -115,7 +117,7 @@ h1.long { font-size: 44px; }
 #sign .tiles span { font-size: 18px; white-space: nowrap; }
 #sign .tiles .warn { background: var(--orange); }
 #screens { position: absolute; left: 492px; right: 48px; top: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
-#screens button { height: 196px; padding: 20px; text-align: left; display: flex; flex-direction: column; justify-content: flex-end; }
+#screens button { height: 192px; min-width: 0; padding: 20px; text-align: left; display: flex; flex-direction: column; justify-content: flex-end; }
 #screens canvas { width: 96px; height: 72px; image-rendering: pixelated; margin-bottom: auto; }
 #screens strong { font-size: 28px; line-height: 1.1; }
 #screens span { color: var(--dim); font-weight: 500; }

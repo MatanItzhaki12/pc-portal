@@ -356,6 +356,23 @@ async function library(host, port) {
   }
 }
 
+// Ask the NAS to look for new and deleted games on the PC. Resolves its report {added, removed, note}, or null.
+async function rescan(host, port, { timeout = 180000, pollMs = 2000, onState } = {}) {
+  const ask = (method, file) => request(`http://${host}:${port}${file}`, { method, timeout: 5000 });
+  try {
+    const r = await ask('POST', '/rescan');
+    const at = Number(String(r.body));
+    if (r.status !== 200 || !at) return null;
+    for (const end = Date.now() + timeout; Date.now() < end; await sleep(pollMs)) {
+      const s = await ask('GET', '/library/rescan.json').then((x) => (x.status === 200 ? JSON.parse(String(x.body)) : null), () => null);
+      if (!s || s.asked < at) continue;
+      if (s.done) return s;
+      onState?.(s);
+    }
+  } catch { /* no helper, or an old one */ }
+  return null;
+}
+
 const PICTURE = /^[0-9a-f]{16}\.jpg$|^\d{1,10}\.png$/;
 async function picture(host, port, name, file) {
   if (!PICTURE.test(name)) return false;
@@ -372,7 +389,7 @@ async function picture(host, port, name, file) {
 }
 
 module.exports = {
-  wifiBand, library, picture, closeApp, each,
+  wifiBand, library, picture, rescan, closeApp, each,
   OLD_MOONLIGHT, IDENTITY, NAS_PORT, sleep, run, request, defaultRoute, gatewayMac, answers, ping, measure, magicPacket, wakeLocal,
   identity, serverInfo, appList, launch, parseAppXml, boxArt, parseAppList, streamArgs, battery, wifiBars, read,
 };

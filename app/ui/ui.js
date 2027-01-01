@@ -249,8 +249,9 @@ function drawLibrary() {
     b.classList.toggle('on', id === filter);
     return b;
   }), (() => { const b = button(query ? `Search: ${query}` : 'Search', openSearch); b.classList.toggle('on', !!query); return b; })(),
-  button(SORTS[sort] || SORTS.name, nextSort), button('Surprise me', surprise));
+  button(SORTS[sort] || SORTS.name, nextSort), button('Surprise me', surprise), button(state.scan?.busy ? 'Looking...' : 'Rescan', () => send('rescan')));
   if (at >= 0) focus($('#filters').children[at], true);
+  $('#scan').textContent = state.scan?.text || '';
   const games = found();
   fill($('#grid'), games, games.length ? [] : [el('p', { className: 'none', textContent: query ? `No game matches "${query}".` : filter === 'fav' ? 'No favourites yet. Press Y on a game to add it.' : 'Nothing here.' })]);
 }
@@ -279,6 +280,7 @@ function drawPc() {
     ['bigpicture', 'Big Picture', screen('Steam Big Picture')?.running ? 'Open now' : "Steam's big screen mode", start(screen('Steam Big Picture')), !screen('Steam Big Picture')],
     on ? ['power', 'Shut down PC', state.canPowerOff ? 'Play wakes it again' : 'Not set up on the PC', () => { if (state.canPowerOff) { local = { type: 'poweroff' }; render(); } }, !state.canPowerOff]
       : ['power', 'Turn on PC', state.pc === 'asleep' ? 'It is off now' : 'Looking for it', () => send('wake'), state.pc !== 'asleep'],
+    ['rescan', 'Find games', state.scan?.text || 'Looks for new and deleted ones', () => send('rescan'), !!state.scan?.busy],
     ['test', 'Test connection', state.measuring ? 'Testing now' : 'Takes a few seconds', () => send('retest')],
   ];
   const at = focused?.closest('#screens') ? focused.dataset.row : null;
@@ -549,11 +551,22 @@ function render() {
 function drawScene() {
   const b = state.busy;
   const g = current();
-  document.body.classList.toggle('busy', !!b);
+  // A game that was on the screen goes back through the portal first. The menu over the stream has done that already
+  // when it was used to leave; then only the last picture of it is needed.
+  const on = b?.kind === 'streaming' && b.connected;
+  if (playing && !on) {
+    Scene.show({ kind: 'leave', image: playing, done: !!state.left });
+    leaving = state.left || state.calm ? 0 : performance.now() + 820;
+    if (leaving) setTimeout(render, 840);
+  }
+  playing = on ? g.hero || g.art || 'none' : null;
+  const out = performance.now() < leaving;
+  document.body.classList.toggle('busy', !!b || out);
+  if (out) return;
   if (b) {
     const kind = { waking: 'wake', stopping: 'close', poweroff: 'off' }[b.kind] || (b.connected ? 'arrive' : 'connect');
     const game = [...state.games, ...state.screens].find((t) => t.launchers.some((l) => l.app === b.name)) || (b.kind === 'stopping' ? g : null);
-    Scene.show({ kind, progress: b.progress ?? (state.measuring ? 0.2 : 0.1), image: game && (game.hero || game.art) });
+    Scene.show({ kind, open: kind === 'connect' && Scene.kind() === 'leave' ? 1 : undefined, progress: b.progress ?? (state.measuring ? 0.2 : 0.1), image: game && (game.hero || game.art) });
     if (kind !== 'arrive') restAt = 0;
     else restAt ||= performance.now() + 2500; // then the GPU belongs to the game
   } else {
@@ -562,6 +575,8 @@ function drawScene() {
   }
 }
 let restAt = 0;
+let playing = null; // the picture of the game on the screen
+let leaving = 0;
 
 // ---- input ----
 
@@ -640,9 +655,10 @@ function poll() {
     return;
   }
   if (down.size) lastInput = now;
-  const idle = now - lastInput > 20000 && !state?.busy; // rest the scene to save battery
+  const out = now < leaving;
+  const idle = now - lastInput > 20000 && !state?.busy && !out; // rest the scene to save battery
   document.body.classList.toggle('idle', idle);
-  Scene.run(!idle && !document.hidden && !state?.calm && (state?.busy ? !restAt || now < restAt : ['play', 'game'].includes(tab)));
+  Scene.run(!idle && !document.hidden && !state?.calm && (out || (state?.busy ? !restAt || now < restAt : ['play', 'game'].includes(tab))));
   for (const action of held.keys()) if (!down.has(action)) held.delete(action);
   for (const action of down) {
     const next = held.get(action);
@@ -690,5 +706,5 @@ setInterval(clock, 5000);
 const look = () => { poll(); setTimeout(look, state?.external && state.busy?.connected ? 250 : 16); };
 look();
 
-window.portal.onState((s) => { const back = state?.external && !s.external; state = s; render(); if (back) poll(); });
+window.portal.onState((s) => { const back = (state?.external && !s.external) || (state?.busy?.connected && !s.busy?.connected); state = s; render(); if (back) poll(); });
 send('ready').then((s) => { state = s; render(); Scene.warm(s.games.slice(0, RECENT).map((g) => g.hero || g.art)); });
