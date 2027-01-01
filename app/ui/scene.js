@@ -1,6 +1,6 @@
 'use strict';
 // Everything moving in the app is drawn here, on a 320 x 200 grid that the screen shows four times as large.
-// Scene.show({ kind, progress, image }) picks the scene; kinds: room, game, connect, arrive, leave, gate, wake, close, off.
+// Scene.show({ kind, progress, image }) picks the scene; kinds: room, connect, arrive, leave, gate, wake, close, off.
 const Scene = (() => {
   let W = 320;
   let H = 200;
@@ -136,7 +136,7 @@ const Scene = (() => {
   // A portal: open goes from 0 (a flat line) to 1. inside: false leaves what is there, a function picks each pixel.
   function portal(cx, cy, rx, ry, ramp, open = 1, inside = null) {
     const h = Math.max(1, Math.round(ry * open));
-    if (inside !== false) halo(cx, cy, rx, ry, ramp, open); // else it would lie on the picture: call halo before that
+    if (inside !== false && ramp !== GREY) halo(cx, cy, rx, ry, ramp, open); // else it would lie on the picture: call halo before that
     const { edge, ring, inner } = ellipse(rx, h);
     if (inside) {
       for (const [x, y, rim] of inner) {
@@ -153,9 +153,9 @@ const Scene = (() => {
     }
     for (const [x, y, d, a] of ring) {
       const wave = Math.sin(a * 5 - tick * 0.35) * 0.5 + Math.sin(a * 9 + tick * 0.22) * 0.5;
-      if (d < 1 + edge * (0.35 + wave * 0.35)) px(cx + x, cy + y, 1, 1, ramp[Math.max(0, Math.min(4, Math.round(2 + wave * 1.6 + (d < 1 ? 0.6 : -0.8))))]);
+      if (d < 1 + edge * (0.45 + wave * 0.2)) px(cx + x, cy + y, 1, 1, ramp[Math.max(0, Math.min(4, Math.round(2 + wave * 1.6 + (d < 1 ? 0.6 : -0.8))))]);
     }
-    if (open < 0.5) return;
+    if (open < 0.5 || ramp === GREY) return;
     for (let i = 0; i < 9; i++) { // sparks
       const life = (tick * 0.045 + i * 0.37) % 1;
       const a = i * 2.4 + Math.floor(tick * 0.045 + i * 0.37) * 1.7;
@@ -163,10 +163,38 @@ const Scene = (() => {
     }
   }
 
-  // One picture in three cuts: art behind a portal, full for a whole screen, back as the wall of a game's page. The browser
-  // averages when it shrinks, so they read as pixel art. Kept, so going back and forth shows them at once.
+  // One picture in three cuts: art behind a portal, full for a whole screen, view for the window of the room. Kept, so
+  // going back and forth shows them at once.
   const pictures = new Map();
-  const BACK = 138;
+  const VIEW = [20, 104]; // the window: top and height
+  // Few colours and a dither between them. A filter does it, because the pixels of a file may not be read here.
+  let few;
+  function paint(img, w, h, light = 1) {
+    if (!few) {
+      document.body.insertAdjacentHTML('beforeend', `<svg width="0" height="0" style="position:absolute"><filter id="few" color-interpolation-filters="sRGB"><feComponentTransfer>${
+        ['R', 'G', 'B'].map((c) => `<feFunc${c} type="discrete" tableValues="0.02 0.13 0.25 0.37 0.5 0.63 0.76 0.88 1"/>`).join('')}</feComponentTransfer></filter></svg>`);
+      few = true;
+    }
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const x = c.getContext('2d');
+    x.filter = `saturate(1.25) contrast(1.08) brightness(${light})`;
+    x.drawImage(shrink(img, w, h), 0, 0);
+    x.filter = 'none';
+    for (let i = 0; i < 16; i++) {
+      const v = BAYER[i] - 7.5;
+      x.fillStyle = v < 0 ? `rgba(0, 0, 0, ${-v / 110})` : `rgba(255, 255, 255, ${v / 110})`;
+      for (let y = i >> 2; y < h; y += 4) for (let j = i % 4; j < w; j += 4) x.fillRect(j, y, 1, 1);
+    }
+    const d = document.createElement('canvas');
+    d.width = w;
+    d.height = h;
+    const z = d.getContext('2d');
+    z.filter = 'url(#few)';
+    z.drawImage(c, 0, 0);
+    return d;
+  }
   function shrink(img, w, h) {
     const c = new OffscreenCanvas(w, h);
     const x = c.getContext('2d');
@@ -177,22 +205,16 @@ const Scene = (() => {
   }
   function get(url) {
     if (!pictures.has(url)) {
-      const mine = { url, art: null, full: null, back: null };
+      const mine = { url, art: null, full: null, view: null };
       pictures.set(url, mine);
       if (pictures.size > 60) pictures.delete(pictures.keys().next().value);
       const img = new Image();
       mine.ready = new Promise((done) => {
         img.onerror = () => { pictures.delete(url); done(); };
         img.onload = () => {
-          mine.art = shrink(img, 96, 120);
+          mine.art = paint(img, 96, 120);
           mine.full = shrink(img, 320, 200);
-          const b = mine.back = new OffscreenCanvas(320, BACK);
-          const x = b.getContext('2d');
-          x.drawImage(shrink(img, 320, BACK), 0, 0);
-          for (let i = 0; i < 80; i++) { x.fillStyle = `rgba(7, 9, 15, ${Math.max(0.3, 0.88 - i * 0.0113)})`; x.fillRect(i * 4, 0, 4, BACK); }
-          for (let y = 0; y < 24; y++) { x.fillStyle = `rgba(7, 9, 15, ${0.6 - y * 0.025})`; x.fillRect(0, y, 320, 1); }
-          x.fillStyle = C.k;
-          for (let y = BACK - 32; y < BACK; y++) for (let j = 0; j < 320; j++) if ((y - BACK + 32) / 2 > BAYER[(y % 4) * 4 + (j % 4)]) x.fillRect(j, y, 1, 1);
+          mine.view = paint(img, W, VIEW[1], 0.6); // darker, so the portal is the brightest thing
           if (mine === picture) { changed = tick; draw(); }
           done();
         };
@@ -220,7 +242,7 @@ const Scene = (() => {
     paint();
     ctx.restore();
   }
-  const throughPortal = (cx, cy, rx, ry) => within(cx, cy, rx, ry, () => ctx.drawImage(picture.art, cx - 48, cy - 60));
+  const throughPortal = (cx, cy, rx, ry) => within(cx, cy, rx, ry, () => ctx.drawImage(picture.art, cx - 48 + Math.round(Math.sin(tick * 0.03) * 6), cy - 60 + Math.round(Math.cos(tick * 0.021) * 4)));
 
   // The actors are drawn twice as large as the room, so they read on a small screen. x, y: top left on the grid.
   function big(x, y, paint) {
@@ -231,25 +253,66 @@ const Scene = (() => {
     ctx.restore();
   }
 
-  // y is the floor the robot stands on.
-  const robot = (x, y, { walking = true, carry = true, jump = 0, flip = false, blink = false } = {}) => {
+  // y is the floor the robot stands on. 24 wide, 28 high.
+  const robot = (x, y, { walking = true, carry = true, jump = 0, flip = false, blink = false, look = 0, lamp = true } = {}) => {
     const step = walking ? Math.floor(tick / 2) % 4 : 0;
-    const bob = walking && step % 2 ? 1 : 0;
-    if (!jump) px(x + 2, y - 1, 20, 2, '#05070c');
-    big(x, y - 28 - jump, () => {
-      if (carry) sprite(CUBE, 1, -10 - bob);
-      sprite(ROBOT, 0, -bob, { flip });
-      if (blink) for (const i of [4, 7]) px(i, 5 - bob, 1, 1, C.k);
-      sprite(LEGS[jump ? 2 : step], 0, 12, { flip });
-      if (carry) for (const i of [0, 11]) px(i, -2 - bob, 1, 10, C.g);
-    });
+    const bob = walking ? step % 2 : !jump && tick % 24 < 12 ? 1 : 0; // it breathes
+    if (!jump) px(x + 3, y - 1, 18, 2, '#05070c');
+    const top = y - 28 - jump;
+    const r = (i, j, w, h, c) => px(x + (flip ? 24 - i - w : i), top + j, w, h, C[c] || c);
+    if (carry) big(x, top, () => sprite(CUBE, 1, -10 - bob));
+    const lift = [[0, 0], [1, 0], [0, 0], [0, 1]][step];
+    for (const [i, up] of [[7, lift[0]], [13, lift[1]]]) { // legs and boots
+      r(i + 1, 23, 3, 3, 'l');
+      r(i, 25 - up, 5, 3, 'k');
+      r(i, 25 - up, 4, 2, 's');
+      r(i, 26 - up, 4, 1, 'g');
+    }
+    const b = bob;
+    r(6, 15 + b, 12, 9, 'k'); // body
+    r(7, 16 + b, 10, 7, 'g');
+    r(7, 16 + b, 3, 7, 's');
+    r(15, 16 + b, 2, 7, 'l');
+    r(11, 19 + b, 3, 3, 'k');
+    r(11, 19 + b, 2, 2, lamp ? 'b' : 'm');
+    for (const i of [3, 18]) { // arms
+      const a = carry ? -8 : b;
+      r(i, 16 + a, 3, 8, 'k');
+      r(i, 17 + a, 2, 4, 'g');
+      r(i, 21 + a, 3, 2, 'w');
+    }
+    r(3, 3 + b, 18, 12, 'k'); // head
+    r(4, 2 + b, 16, 14, 'k');
+    r(4, 4 + b, 16, 10, 's');
+    r(5, 3 + b, 14, 1, 'w');
+    r(4, 4 + b, 1, 8, 'w');
+    r(18, 5 + b, 2, 9, 'g');
+    r(5, 14 + b, 14, 1, 'g');
+    r(6, 5 + b, 12, 8, 'k');
+    r(7, 6 + b, 10, 6, '#0d1b33');
+    r(7, 6 + b, 4, 1, '#1d3560'); // the light on its glass
+    for (const i of [8, 13]) {
+      if (blink) r(i + look, 9 + b, 3, 1, lamp ? 'b' : 'l');
+      else { r(i + look, 7 + b, 3, 4, 'b'); r(i + look, 7 + b, 2, 2, 'B'); }
+    }
+    r(1, 7 + b, 2, 5, 'k');
+    r(2, 8 + b, 1, 3, 'l');
+    r(21, 7 + b, 2, 5, 'k');
+    r(21, 8 + b, 1, 3, 'l');
+    r(11, -1 + b, 1, 4, 'l'); // aerial
+    r(10, -3 + b, 3, 3, lamp ? (tick % 30 < 15 ? 'o' : 'O') : 'm');
+    const wave = tick % 16 < 8 ? 1 : 0; // a scarf, with an end that moves
+    r(5, 15 + b, 14, 2, 'o');
+    r(5, 17 + b, 14, 1, 'r');
+    r(2 - wave, 16 + b, 4 + wave, 2, 'o');
+    r(1, 18 + b - wave, 3, 2, 'r');
   };
   const pc = (screen, lamp) => big(4, FLOOR - 32, () => sprite(PC, 0, 0, { screen, lamp }));
   // Nobody asked it to do anything: it looks around, blinks, and hops when you pick another game.
   function waiting(x, y) {
-    const t = tick % 130;
+    const t = tick % 190;
     const hop = Math.min(1, (tick - hopped) / 7);
-    robot(x, y, { walking: false, carry: false, blink: t < 2 || (t > 60 && t < 62), flip: t > 80, jump: hop < 1 ? Math.round(Math.sin(hop * Math.PI) * 10) : 0 });
+    robot(x, y, { walking: false, carry: false, blink: t % 62 < 2, look: t > 150 ? 0 : t > 100 ? -1 : t > 30 ? 1 : 0, jump: hop < 1 ? Math.round(Math.sin(hop * Math.PI) * 10) : 0 });
   }
   const deck = (screen) => big(252, FLOOR - 24, () => sprite(DECK, 0, 0, { screen }));
 
@@ -293,7 +356,6 @@ const Scene = (() => {
 
   const GATE = [160, 74, 46, 57];
   const HOME = [252, 76, 39, 50];
-  const PLAY = [236, 76, 43, 56];
   const ease = (t) => 1 - (1 - t) ** 3;
 
   // What the PC shows: the game, or Windows when there is no picture of it. The whole screen, h rows of it.
@@ -341,42 +403,147 @@ const Scene = (() => {
     }
   }
 
-  const scenes = {
-    room() {
-      if (scene.blank) return;
-      if (picture?.back) ctx.drawImage(picture.back, 0, 0);
-      const { open = 1, pcSide = false } = scene;
-      const ramp = open < 0.5 ? GREY : pcSide ? ORANGE : BLUE;
-      const [x, y, rx, ry] = HOME;
-      // A new picture makes the portal blink, so you see it follow you.
-      const grow = Math.min(1, since / 5, 0.72 + (tick - changed) / 14) * open;
-      const art = picture?.art && open > 0.5;
-      if (art) halo(x, y, rx, ry, ramp, grow);
-      if (art) throughPortal(x, y, rx - 4, Math.max(1, Math.round((ry - 4) * grow)));
-      portal(x, y, rx, ry, ramp, Math.max(0.04, grow), art ? false : null);
-      if (open > 0.5) { ctx.globalAlpha = 0.3; glow(x, 140, 62, 14, ramp[2], 0.7); ctx.globalAlpha = 1; }
-      waiting(184, FLOOR);
-    },
-    // A game's own page: its picture is the wall, and Play is a portal.
-    game() {
-      if (picture?.back) ctx.drawImage(picture.back, 0, 0);
-      const { open = 1, pcSide = false, hot = false } = scene;
-      const ramp = open < 0.5 ? GREY : pcSide ? ORANGE : BLUE;
-      const [x, y, rx, ry] = PLAY;
-      const grow = Math.min(1, 0.3 + since / 7);
-      portal(x, y, rx, ry, ramp, grow);
-      if (grow === 1) {
-        for (let arm = 0; arm < 6; arm++) { // it turns, faster when you are on it
-          for (let i = 0; i < 16; i++) {
-            const k = 0.9 - i * 0.032;
-            const a = arm * 1.047 + i * 0.16 + tick * (hot ? 0.13 : 0.05);
-            px(x + Math.cos(a) * rx * k, y + Math.sin(a) * ry * k, i < 8 ? 2 : 1, 1, ramp[i < 5 ? 2 : i < 10 ? 1 : 0]);
-          }
+  // The room around the home portal: a window on the game's world, a floor that mirrors it, and the machine that holds
+  // the portal. None of this moves, so it is drawn once for each picture and light.
+  let set;
+  let setKey;
+  const ROBOT_AT = 168;
+  function view(y0, h) { // no picture: a town at night
+    px(0, y0, W, h, '#0b1226');
+    for (let y = 0; y < h; y++) for (let x = 0; x < W; x++) if ((y / h) * 15 > BAYER[(y % 4) * 4 + (x % 4)] + 1) px(x, y0 + y, 1, 1, '#16264a');
+    for (let i = 0; i < 70; i++) px((i * 97) % W, y0 + ((i * 41) % 60), 1, 1, i % 5 ? '#475777' : '#c3cee2');
+    for (const [far, c, lit] of [[1, '#101a33', '#2b3f6b'], [0, '#090e1c', '#ffb45e']]) {
+      for (let x = -6, i = far * 3; x < W; i++) {
+        const w = 14 + ((i * 11) % 15);
+        const t = 14 + far * 14 + ((i * 29) % 30);
+        px(x, y0 + h - t, w, t, c);
+        for (let a = 3; a < w - 3; a += 4) for (let b = 4; b < t; b += 5) if ((a * 7 + b * 3 + i * 5) % 11 < 3) px(x + a, y0 + h - t + b, 2, 2, lit);
+        x += w + 2 * far;
+      }
+    }
+  }
+  function build(ramp) {
+    const dark = ramp === GREY;
+    const [x0, , rx] = HOME;
+    const [top, tall] = VIEW;
+    const c = new OffscreenCanvas(W, H);
+    const keep = ctx;
+    ctx = c.getContext('2d');
+    if (picture?.view) ctx.drawImage(picture.view, 0, top);
+    else view(top, tall);
+    const sill = top + tall;
+    // The floor mirrors the window, weaker the nearer it comes.
+    px(0, FLOOR, W, H - FLOOR, '#0a0e18');
+    for (let y = 0; y < 52; y++) {
+      ctx.globalAlpha = 0.5 * (1 - y / 52);
+      ctx.drawImage(c, 0, Math.round(sill - 2 - y * 1.7), W, 1, (y % 3) - 1, FLOOR + 3 + y, W, 1);
+    }
+    ctx.globalAlpha = 1;
+    // Tiles, every second one darker.
+    const rows = [FLOOR + 2, FLOOR + 7, FLOOR + 15, FLOOR + 27, FLOOR + 44, H + 20];
+    const line = (i, y) => W / 2 + i * (20 + (y - FLOOR) * 0.62);
+    for (let n = 0; n < rows.length - 1; n++) {
+      for (let y = rows[n]; y < Math.min(H, rows[n + 1]); y++) {
+        for (let i = -9; i < 9; i++) {
+          const a = Math.round(line(i, y));
+          const b = Math.round(line(i + 1, y));
+          if ((i + n) % 2) px(a, y, b - a, 1, 'rgba(5, 7, 12, .42)');
+          px(a, y, 1, 1, 'rgba(132, 148, 179, .16)');
         }
       }
-      const size = Math.round((hot ? 15 + Math.sin(tick * 0.3) * 1.5 : 13) * grow);
-      for (const [d, c] of [[2, C.k], [0, hot ? C.w : ramp[3]]]) for (let j = -size; j <= size; j++) px(x - size * 0.6 + d, y - 8 + j + d, Math.round((size - Math.abs(j)) * 1.5) + 1, 1, c);
-      waiting(160, FLOOR);
+      px(0, rows[n], W, 1, 'rgba(132, 148, 179, .2)');
+    }
+    // Dark on the left, where the words are, and when the PC is off.
+    for (let x = 0; x < W; x += 4) px(x, top, 4, tall, `rgba(7, 9, 15, ${Math.max(0, 0.72 - x * 0.0032) + (dark ? 0.3 : 0)})`);
+    // The wall under the window.
+    px(0, sill, W, FLOOR + 2 - sill, '#141a29');
+    px(0, sill, W, 1, C.l);
+    px(0, sill + 1, W, 1, C.m);
+    px(0, sill + 2, W, 1, C.k);
+    for (let x = 0; x < W; x += 32) { px(x, sill + 3, 1, 11, '#0a0e18'); px(x + 1, sill + 3, 1, 11, '#212b43'); px(x + 5, sill + 8, 14, 1, '#0a0e18'); px(x + 5, sill + 9, 14, 1, '#212b43'); }
+    px(0, FLOOR, W, 2, C.k);
+    // The beam above it, with pipes. The status line lies on it.
+    px(0, 0, W, top, '#0d1220');
+    px(0, top - 2, W, 1, C.m);
+    px(0, top - 1, W, 2, C.k);
+    for (let x = 12; x < W; x += 24) px(x, top - 4, 12, 1, '#1d2538');
+    // Posts
+    for (const [x, w] of [[-3, 8], [155, 7], [W - 5, 8]]) {
+      px(x - 1, top, w + 2, sill - top, C.k);
+      px(x, top, w, sill - top, '#1d2538');
+      px(x, top, 1, sill - top, C.l);
+      px(x + w - 2, top, 2, sill - top, '#121826');
+      for (let y = top + 8; y < sill; y += 24) { px(x + 2, y, w - 4, 1, '#0a0e18'); px(x + 2, y + 1, w - 4, 1, C.m); }
+      px(x - 2, sill - 4, w + 4, 4, C.m);
+      px(x - 2, sill - 4, w + 4, 1, C.l);
+    }
+    // Cables from the machine over the floor
+    for (const [from, to, y, sag] of [[196, 120, FLOOR + 5, 5], [200, 150, FLOOR + 3, 3], [300, W, FLOOR + 4, 4]]) {
+      for (let x = Math.min(from, to); x <= Math.max(from, to); x++) {
+        const k = (x - Math.min(from, to)) / Math.abs(to - from);
+        const at = Math.round(y + Math.sin(k * Math.PI) * sag);
+        px(x, at, 1, 2, C.k);
+        px(x, at - 1, 1, 1, x % 9 < 2 ? ramp[1] : C.m);
+      }
+    }
+    // The machine: a stepped base and two arms that hold the ring
+    if (!dark) { ctx.globalAlpha = 0.45; glow(x0, FLOOR + 14, 78, 20, ramp[2], 0.7); ctx.globalAlpha = 1; }
+    for (const [half, y, h] of [[58, 138, 7], [50, 132, 6], [34, 126, 6]]) {
+      px(x0 - half - 1, y - 1, half * 2 + 2, h + 2, C.k);
+      px(x0 - half, y, half * 2, h, '#232d45');
+      px(x0 - half, y, half * 2, 1, C.g);
+      px(x0 - half, y + 1, half * 2, 1, C.l);
+      px(x0 - half, y + h - 2, half * 2, 2, '#151c2d');
+      px(x0 - Math.round(half * 0.5), y, half, 1, dark ? C.g : ramp[3]); // the portal lights its steps
+    }
+    for (const side of [-1, 1]) {
+      const r = (dx, y, w, h, c2) => px(side < 0 ? x0 - dx - w : x0 + dx, y, w, h, c2);
+      r(rx + 7, 62, 9, 72, C.k);
+      r(rx + 8, 63, 7, 70, '#2b3650');
+      r(rx + 8, 63, 2, 70, dark ? C.l : ramp[1]);
+      r(rx + 13, 63, 2, 70, '#1a2236');
+      for (let y = 84; y < 130; y += 12) { r(rx + 9, y, 6, 1, C.k); r(rx + 9, y + 1, 6, 1, C.l); }
+      r(rx + 1, 66, 9, 20, C.k); // the claw
+      r(rx + 2, 67, 8, 18, C.l);
+      r(rx + 2, 67, 8, 2, C.s);
+      r(rx + 2, 82, 8, 3, C.m);
+      r(rx + 5, 73, 4, 6, C.k);
+    }
+    ctx = keep;
+    return c;
+  }
+
+  const scenes = {
+    // The home screen and the page of a game: the same place, so going from one to the other moves nothing.
+    room() {
+      if (scene.blank) return;
+      const { open = 1, pcSide = false } = scene;
+      const ramp = open < 0.5 ? GREY : pcSide ? ORANGE : BLUE;
+      const on = ramp !== GREY;
+      const key = `${picture?.view ? picture.url : ''} ${ramp[2]}`;
+      if (key !== setKey) { set = build(ramp); setKey = key; }
+      ctx.drawImage(set, 0, 0);
+      const [x, y, rx, ry] = HOME;
+      // A new picture makes the portal blink, so you see it follow you.
+      const grow = Math.min(1, 0.4 + since / 8, 0.72 + (tick - changed) / 14);
+      const art = picture?.art && on;
+      if (art) {
+        throughPortal(x, y, rx - 3, Math.max(1, Math.round((ry - 3) * grow)));
+      }
+      portal(x, y, rx, ry, ramp, grow, art ? false : null);
+      // Lamps: along the base, on the claws, on the post.
+      for (let i = 0; i < 16; i++) px(x - 47 + i * 6, 135, 3, 1, on && (Math.floor(tick / 2) + i) % 8 < 2 ? ramp[4] : on ? ramp[1] : C.m);
+      for (const side of [-1, 1]) px(side < 0 ? x - rx - 8 : x + rx + 6, 74, 2, 4, on ? ramp[tick % 20 < 10 ? 3 : 2] : tick % 40 < 20 ? C.r : C.k);
+      for (let i = 0; i < 4; i++) px(158, 34 + i * 24, 1, 3, on ? ramp[Math.floor(tick / 6) % 4 === i ? 4 : 1] : C.m);
+      // Dust in the light
+      for (let i = 0; i < 16; i++) {
+        const life = (tick * (0.004 + (i % 4) * 0.0012) + i * 0.137) % 1;
+        ctx.globalAlpha = Math.sin(life * Math.PI) * (on ? 0.75 : 0.25);
+        px(170 + ((i * 67) % 146) + Math.sin(tick * 0.03 + i) * 5, 126 - life * 96, i % 5 ? 1 : 2, i % 5 ? 1 : 2, on ? ramp[3 + (i % 2)] : C.g);
+      }
+      ctx.globalAlpha = 1;
+      if (on) waiting(ROBOT_AT, FLOOR + 1);
+      else { robot(ROBOT_AT, FLOOR + 1, { walking: false, carry: false, blink: true, lamp: false }); zzz(ROBOT_AT + 16, FLOOR - 32); }
     },
     // The portal you pressed comes to the middle and becomes a hole. Behind it the PC's screen lights up as the
     // connection gets further.
@@ -393,7 +560,7 @@ const Scene = (() => {
       if (glide?.back && k < 1) { // the game's page fades around it
         ctx.globalAlpha = (1 - k) * 0.8;
         const [x, y, rx, ry] = at;
-        for (let j = 0; j < BACK; j++) {
+        for (let j = 0; j < H; j++) {
           const w = Math.abs(j - y) < ry ? Math.ceil((rx + 3) * Math.sqrt(1 - ((j - y) / ry) ** 2)) : 0;
           ctx.drawImage(glide.back, 0, j, x - w, 1, 0, j, x - w, 1);
           ctx.drawImage(glide.back, x + w, j, W - x - w, 1, x + w, j, W - x - w, 1);
@@ -500,6 +667,11 @@ const Scene = (() => {
     wake: (x) => { x('y', 9, 5, 6, 8); x('y', 8, 6, 8, 6); for (const [i, j] of [[11, 0], [11, 15], [3, 8], [18, 8]]) x('y', i, j, i % 2 ? 2 : 3, 2); for (const [i, j] of [[5, 2], [17, 2], [5, 14], [17, 14]]) x('O', i, j, 2, 2); },
     close: (x) => { x('m', 2, 2, 20, 14); x('k', 4, 5, 16, 9); x('o', 4, 3, 2, 1); x('w', 9, 6, 2, 2); x('w', 11, 8, 2, 2); x('w', 13, 10, 2, 2); x('w', 13, 6, 2, 2); x('w', 9, 10, 2, 2); },
     rescan: (x) => { x('m', 2, 2, 14, 12); x('b', 4, 4, 4, 4); x('o', 10, 4, 4, 4); x('e', 4, 10, 4, 2); x('s', 12, 6, 8, 2); x('s', 12, 12, 8, 2); x('s', 10, 8, 2, 4); x('s', 20, 8, 2, 4); x('w', 20, 14, 2, 2); x('w', 22, 16, 2, 2); },
+    // 11 x 11, for the library's tools
+    search: (x) => { x('w', 2, 0, 4, 1); x('w', 2, 7, 4, 1); x('w', 0, 2, 1, 4); x('w', 7, 2, 1, 4); for (const [i, j] of [[1, 1], [6, 1], [1, 6], [6, 6], [7, 7], [8, 8], [9, 9]]) x('w', i, j, 1, 1); x('w', 8, 8, 2, 2); x('w', 9, 9, 2, 2); },
+    sort: (x) => { x('w', 0, 1, 11, 2); x('w', 0, 5, 7, 2); x('w', 0, 9, 4, 2); },
+    dice: (x) => { x('w', 0, 0, 11, 11); for (const [i, j] of [[2, 2], [7, 2], [2, 7], [7, 7]]) x('k', i, j, 2, 2); },
+    again: (x) => { x('w', 2, 1, 6, 2); x('w', 0, 3, 2, 5); x('w', 2, 8, 6, 2); x('w', 8, 7, 2, 1); x('w', 7, 4, 4, 1); x('w', 8, 5, 2, 1); x('w', 8, 1, 2, 3); },
     test: (x) => { x('m', 2, 12, 4, 6); x('b', 8, 8, 4, 10); x('b', 14, 4, 4, 14); x('B', 20, 0, 4, 18); },
   };
 
@@ -518,8 +690,8 @@ const Scene = (() => {
     },
     show(next) {
       if (next.kind !== scene.kind || next.way !== scene.way) {
-        const from = scene.blank ? null : { room: HOME, game: PLAY }[scene.kind];
-        glide = next.kind === 'connect' && timer && from ? { from, robot: scene.kind === 'game' ? 160 : 184, back: scene.kind === 'game' ? picture?.back : null } : null;
+        const from = scene.kind === 'room' && !scene.blank ? HOME : null;
+        glide = next.kind === 'connect' && timer && from ? { from, robot: ROBOT_AT, back: set } : null;
         if (timer && !glide && !next.blank && !['arrive', 'leave', 'gate'].includes(next.kind) && !(scene.kind === 'leave' && next.kind === 'close')) {
           const [x, y] = from || GATE;
           const c = new OffscreenCanvas(W, H);

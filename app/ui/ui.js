@@ -246,14 +246,28 @@ function surprise() {
 }
 
 function drawLibrary() {
-  const at = $('#filters').contains(focused) ? [...$('#filters').children].indexOf(focused) : -1;
-  $('#filters').replaceChildren(...FILTERS.map(([id, label, test]) => {
-    const b = button(`${label} ${state.games.filter(test).length}`, () => { filter = id; localStorage.setItem('filter', id); render(); });
-    b.classList.toggle('on', id === filter);
+  // Left: which games, as tabs. Right: things to do, as buttons with a picture.
+  const bar = () => [...document.querySelectorAll('#filters button')];
+  const at = bar().indexOf(focused);
+  const key = (name) => el('span', { className: 'key', textContent: keyName(name) });
+  const tool = (icon, label, run) => {
+    const b = button(label, run);
+    const c = el('canvas', { width: 11, height: 11 });
+    Scene.icon(c, icon);
+    b.prepend(c);
     return b;
-  }), (() => { const b = button(query ? `Search: ${query}` : 'Search', openSearch); b.classList.toggle('on', !!query); return b; })(),
-  button(SORTS[sort] || SORTS.name, nextSort), button('Surprise me', surprise), button(state.scan?.busy ? 'Looking...' : 'Rescan', () => send('rescan')));
-  if (at >= 0) focus($('#filters').children[at], true);
+  };
+  const search = tool('search', query || 'Search', openSearch);
+  search.classList.toggle('on', !!query);
+  $('#filters').replaceChildren(
+    el('div', { className: 'kinds' }, key('lt'), ...FILTERS.map(([id, label, test]) => {
+      const b = button(label, () => { filter = id; localStorage.setItem('filter', id); render(); });
+      b.append(el('small', { textContent: state.games.filter(test).length }));
+      b.classList.toggle('on', id === filter);
+      return b;
+    }), key('rt')),
+    el('div', { className: 'tools' }, search, tool('sort', SORTS[sort] || SORTS.name, nextSort), tool('dice', 'Surprise me', surprise), tool('again', state.scan?.busy ? 'Looking' : 'Rescan', () => send('rescan'))));
+  if (at >= 0) focus(bar()[at], true);
   $('#scan').textContent = state.scan?.text || '';
   const games = found();
   fill($('#grid'), games, games.length ? [] : [el('p', { className: 'none', textContent: query ? `No game matches "${query}".` : filter === 'fav' ? 'No favourites yet. Press Y on a game to add it.' : 'Nothing here.' })]);
@@ -736,7 +750,7 @@ function drawScene() {
     else restAt ||= performance.now() + 2500; // then the GPU belongs to the game
   } else {
     restAt = 0;
-    Scene.show({ kind: tab === 'game' ? 'game' : 'room', hot: focused?.id === 'portal', image: g.hero || g.art, pcSide: g.running, blank: !['play', 'game'].includes(tab), open: ['asleep', 'unreachable', 'setup'].includes(state.pc) ? 0 : 1 });
+    Scene.show({ kind: 'room', image: g.hero || g.art, pcSide: g.running, blank: !['play', 'game'].includes(tab), open: ['asleep', 'unreachable', 'setup'].includes(state.pc) ? 0 : 1 });
   }
 }
 let restAt = 0;
@@ -791,7 +805,7 @@ function act(action) {
       sound('move');
       render();
       const first = $('#grid .capsule');
-      return focus(first || $('#filters').children[ids.indexOf(filter)], true);
+      return focus(first || $('#filters .kinds .on'), true);
     }
     if (tab === 'settings') { // from heading to heading
       const heads = [...document.querySelectorAll('#rows h3')].map((h) => h.nextElementSibling);
@@ -810,7 +824,6 @@ const REPEATS = new Set(['up', 'down', 'left', 'right']);
 const held = new Map(); // action -> time of next repeat
 let armed = true; // false until every button is let go after Moonlight had them
 
-let lastInput = 0;
 function poll() {
   const down = new Set();
   const pad = { ...DPAD, ...Object.fromEntries(Object.entries(state?.buttons || {}).map(([action, index]) => [index, action])) };
@@ -833,14 +846,10 @@ function poll() {
     if (raw === null) local.ready = true; // the press that opened this is over
     else if (local.ready) { send('buttons', { action: local.action, index: raw }); armed = false; closeLocal(); }
     if (local && now > local.until) closeLocal();
-    lastInput = now;
     return;
   }
-  if (down.size) lastInput = now;
   const out = now < leaving;
-  const idle = now - lastInput > 20000 && !state?.busy && !out; // rest the scene to save battery
-  document.body.classList.toggle('idle', idle);
-  Scene.run(!idle && !document.hidden && !state?.calm && (out || (state?.busy ? !restAt || now < restAt : ['play', 'game'].includes(tab))));
+  Scene.run(!document.hidden && !state?.calm && (out || (state?.busy ? !restAt || now < restAt : ['play', 'game'].includes(tab))));
   for (const action of held.keys()) if (!down.has(action)) held.delete(action);
   for (const action of down) {
     const next = held.get(action);
@@ -856,7 +865,6 @@ function poll() {
 
 const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'a', ' ': 'a', Escape: 'b', Backspace: 'b', PageUp: 'lb', PageDown: 'rb', '[': 'lt', ']': 'rt', F1: 'start' };
 addEventListener('keydown', (e) => {
-  lastInput = performance.now();
   if (local?.type === 'ts-pass' && (e.key.length === 1 || ['Backspace', 'Enter'].includes(e.key))) {
     e.preventDefault();
     if (e.key === 'Enter') return sendPassword();

@@ -1,5 +1,9 @@
 {
-  "id": "1.2.1",
-  "text": ["Games that stay open on your PC are closed for real, and My PC can close all of them.", "A finer picture: your PC draws more pixels than the Deck shows, so edges are smooth.",
-    "L2 and R2 change the category in the Library.", "Settings has a guide for Tailscale, and advanced settings."]
+  "id": "1.2.2",
+  "text": [
+    "The home screen is drawn anew: every game's world is behind a window, and the portal stands in front of it.",
+    "A game's page keeps the same portal, with the play button in it.",
+    "Animations no longer stop after a while.",
+    "In the Library, categories are tabs on the left and tools are buttons on the right."
+  ]
 }

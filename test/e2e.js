@@ -136,6 +136,8 @@ const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9, u
   await js(`select('Hollow Lantern'); openGame(); true`);
   await sleep(700);
   await snap('game');
+  // The same portal as on the home screen, with the button in its middle.
+  assert.deepEqual(await js(`(() => { const r = document.querySelector('#portal').getBoundingClientRect(); return [Scene.kind(), r.x + r.width / 2, r.y + r.height / 2]; })()`), ['room', 1008, 304]);
   await press('left');
   assert.ok(await js(`!!focused.closest('#options')`));
   await js(`focus(document.querySelector('[data-row=picture]')); true`);

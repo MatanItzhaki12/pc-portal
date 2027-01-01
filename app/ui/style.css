@@ -37,7 +37,7 @@ header { display: flex; align-items: center; gap: 12px; padding: 0 32px; height:
 
 main { flex: 1; min-height: 0; position: relative; }
 main section { position: absolute; inset: 0; }
-main section.enter { animation: enter .2s steps(4); }
+main section.enter:not(#page-game), #page-game.enter #about { animation: enter .2s steps(4); } /* the portal stays where it is */
 @keyframes enter { from { transform: translateX(32px); opacity: 0; } }
 
 /* ---- buttons: a light edge on top, a dark one below; pressed, they sink ---- */
@@ -51,18 +51,18 @@ section.enter .capsule, section.enter .row-item, section.enter #screens button {
 @keyframes rise { from { transform: translateY(24px); opacity: 0; } }
 #screens button.focus canvas { animation: nudge .5s steps(2) infinite; }
 .capsule.focus .star svg { animation: nudge .5s steps(2) infinite; }
-body.idle button.focus { animation: none; }
 
 #info { position: absolute; left: 48px; top: 8px; width: 700px; }
 #name { height: 168px; display: flex; align-items: flex-end; }
 h1 { font-size: 64px; font-weight: 700; line-height: 1; text-wrap: balance; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; padding-bottom: 8px; text-shadow: 4px 4px 0 var(--ink); }
 h1.long { font-size: 44px; }
-#status { color: var(--dim); height: 28px; margin: 12px 0 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#status, #words { text-shadow: 2px 2px 0 var(--ink); }
+#status { color: #c9d4ea; height: 28px; margin: 12px 0 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .actions { display: flex; gap: 20px; align-items: center; height: 68px; margin-bottom: 24px; }
 #play { min-width: 224px; height: 68px; font-size: 32px; font-weight: 700; background: var(--side); color: var(--ink); box-shadow: inset 0 4px 0 var(--hot), inset 0 -8px 0 rgba(0, 0, 0, .28); }
 #play.focus { box-shadow: inset 0 4px 0 var(--hot), inset 0 -8px 0 rgba(0, 0, 0, .28), 0 0 0 4px var(--ink), 0 0 0 8px #fff; animation: none; }
 #more, #stop { height: 56px; white-space: nowrap; }
-#words { color: var(--dim); margin-top: 12px; height: 28px; white-space: nowrap; }
+#words { color: #c9d4ea; margin-top: 12px; height: 28px; white-space: nowrap; }
 
 /* ---- a game's page: the scene draws the portal, the button only carries its word ---- */
 #about { position: absolute; left: 48px; top: 8px; width: 560px; height: 640px; display: flex; flex-direction: column; }
@@ -72,12 +72,12 @@ h1.long { font-size: 44px; }
 #options { display: grid; gap: 8px; padding: 4px; }
 #options .row-item { background: rgba(20, 26, 41, .86); }
 #options .row-item.focus { background: var(--raise); }
-#portal { position: absolute; left: 772px; top: 4px; width: 344px; height: 448px; background: none; box-shadow: none; padding: 0; display: flex; justify-content: center; align-items: flex-end; }
-#portal span { font-size: 44px; font-weight: 700; line-height: 1; margin-bottom: 92px; text-shadow: 4px 4px 0 var(--ink); }
+#portal { position: absolute; left: 852px; top: 28px; width: 312px; height: 400px; background: none; box-shadow: none; padding: 0; display: flex; justify-content: center; align-items: center; }
+#portal span { font-size: 40px; font-weight: 700; line-height: 1; padding: 12px 20px 16px; white-space: nowrap; background: var(--side); color: var(--ink); box-shadow: inset 0 4px 0 var(--hot), inset 0 -8px 0 rgba(0, 0, 0, .28), 0 0 0 4px var(--ink); }
 #portal.focus { box-shadow: none; animation: none; }
-#portal.focus span { background: #fff; color: var(--ink); padding: 4px 16px; margin-bottom: 88px; text-shadow: none; animation: nudge .6s steps(2) infinite; }
+#portal.focus span { box-shadow: inset 0 4px 0 var(--hot), inset 0 -8px 0 rgba(0, 0, 0, .28), 0 0 0 4px var(--ink), 0 0 0 8px #fff, 0 0 0 12px var(--ink); animation: nudge .6s steps(2) infinite; }
 @keyframes nudge { 50% { transform: translateY(-4px); } }
-#ready { position: absolute; left: 644px; width: 600px; top: 588px; text-align: center; color: var(--dim); white-space: nowrap; }
+#ready { position: absolute; left: 740px; width: 536px; top: 520px; text-align: center; text-shadow: 2px 2px 0 var(--ink); white-space: nowrap; }
 
 /* ---- covers ---- */
 .art { background-size: cover; background-position: center; }
@@ -93,9 +93,18 @@ h1.long { font-size: 44px; }
 #shelf .more { flex: none; width: 132px; height: 162px; }
 
 #page-library { display: flex; flex-direction: column; }
-#filters { display: flex; gap: 12px; padding: 12px 48px 16px; flex: none; align-items: center; }
-#filters button { min-height: 44px; padding: 4px 12px; white-space: nowrap; color: var(--dim); }
-#filters button.on { background: var(--text); color: var(--ink); }
+#filters { display: flex; justify-content: space-between; padding: 12px 48px 16px; flex: none; align-items: center; }
+#filters div { display: flex; align-items: center; }
+.kinds { gap: 4px; }
+.kinds button { min-height: 44px; padding: 4px 10px; background: none; color: var(--dim); box-shadow: none; white-space: nowrap; }
+.kinds button.focus { box-shadow: inset 0 0 0 4px #fff; color: var(--text); animation: none; }
+.kinds button.on { color: var(--text); }
+.kinds button.on:not(.focus) { box-shadow: inset 0 -4px 0 var(--side); }
+.kinds small { font-size: 20px; margin-left: 8px; color: var(--side); }
+.tools { gap: 12px; }
+.tools button { min-height: 44px; padding: 4px 12px; white-space: nowrap; display: flex; align-items: center; gap: 10px; max-width: 200px; overflow: hidden; }
+.tools button.on { background: var(--side); color: var(--ink); }
+.tools canvas { width: 22px; height: 22px; flex: none; image-rendering: pixelated; }
 #scan { color: var(--text); padding: 0 48px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
 #scan:empty { display: none; }
 #grid { flex: 1; min-height: 0; overflow: hidden; display: grid; grid-template-columns: repeat(7, 148px); justify-content: space-between; gap: 24px 0; align-content: start; padding: 16px 48px 30px; scroll-padding: 28px; }
