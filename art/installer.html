@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8">
+<!-- The installer's moving picture (8 frames below each other) and its icon. Made by art/make.sh. -->
+<style>body{margin:0}canvas{display:block}</style><body><script src="../app/ui/scene.js"></script><script>
+const make = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+if (location.hash === '#portal') {
+  const { BLUE, C, portal, on } = Scene.kit;
+  const low = make(64, 64);
+  on(low.getContext('2d'), 64, 64, 9);
+  portal(32, 32, 20, 27, BLUE, 1, (x, y, rx, h) => (Math.hypot(x / rx, y / h) < 0.72 && (x * 3 + y * 5 + 400) % 11 === 0 ? '#16386e' : C.k));
+  const big = make(256, 256);
+  const c = big.getContext('2d');
+  c.imageSmoothingEnabled = false;
+  c.drawImage(low, 0, 0, 256, 256);
+  document.body.append(big);
+} else {
+  const screen = make(320, 200);
+  const strip = make(320, 1600);
+  Scene.attach(screen);
+  Scene.show({ kind: 'room', open: 1 });
+  Scene.skip(40);
+  for (let i = 0; i < 8; i++) { strip.getContext('2d').drawImage(screen, 0, i * 200); Scene.skip(2); }
+  document.body.append(strip);
+}
+</script>

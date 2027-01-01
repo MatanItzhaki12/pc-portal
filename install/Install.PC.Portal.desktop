@@ -3,6 +3,6 @@ Type=Application
 Name=Install PC Portal
 Comment=Installs, repairs or removes PC Portal
 Exec=bash -c "mkdir -p ~/.cache; curl -fsSL https://github.com/MatanItzhaki12/pc-portal/releases/latest/download/pc-portal-installer.py -o ~/.cache/pc-portal-installer.py && exec python3 ~/.cache/pc-portal-installer.py; zenity --error --title='PC Portal' --text='The installer could not be downloaded. Check your internet connection and try again.'"
-Icon=applications-games
+Icon=pc-portal
 Terminal=false
 Categories=Game;

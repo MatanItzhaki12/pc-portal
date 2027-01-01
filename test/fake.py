@@ -37,6 +37,8 @@ if name == "tailscale":
         print(json.dumps({"BackendState": state, "AuthURL": ""}))
     elif args[:2] == ["debug", "prefs"]:
         print(json.dumps({"RouteAll": s.get("routes", False)}))
+    elif args == ["ip", "-4"]:
+        print("100.64.0.7")
     elif args == ["version"]:
         print("1.2.3\n  go")
     elif args == ["logout"]:

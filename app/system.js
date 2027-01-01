@@ -327,9 +327,10 @@ function parseAppList(out) {
     .map((f) => ({ id: Number(f[1]), name: f[0], art: f[6].startsWith('file:') ? f[6] : null }));
 }
 
-function streamArgs(host, app, p, stats = false, swap = false) {
+function streamArgs(host, app, p, stats = false, swap = false, own = {}) {
   return ['stream', '--resolution', `${p.width}x${p.height}`, '--fps', String(p.fps), '--bitrate', String(p.bitrate),
     '--video-codec', p.codec, '--display-mode', 'fullscreen', '--no-hdr',
+    own.pacing ? '--frame-pacing' : '--no-frame-pacing', own.sound ? '--audio-on-host' : '--no-audio-on-host',
     stats ? '--performance-overlay' : '--no-performance-overlay', swap ? '--swap-gamepad-buttons' : '--no-swap-gamepad-buttons', '--', host, app];
 }
 

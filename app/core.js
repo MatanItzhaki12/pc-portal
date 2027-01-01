@@ -5,7 +5,7 @@ const path = require('path');
 const { randomInt } = require('crypto');
 const { pathToFileURL, fileURLToPath } = require('url');
 const sys = require('./system');
-const { plan, MODES } = require('./plan');
+const { plan, MODES, OWN } = require('./plan');
 const { Tailscale } = require('./tailscale');
 
 // Empty until ~/.config/pc-portal/settings.json or the Settings page fills them in.
@@ -13,7 +13,10 @@ const { Tailscale } = require('./tailscale');
 const DEFAULTS = { pcHost: '', pcMac: '', pcAway: '', nasHome: '', nasAway: '', routerMac: '', location: 'auto', tailscale: 'auto' };
 const REQUIRED = ['pcHost'];
 const SCREENS = ['Desktop', 'Steam Big Picture']; // the PC itself, not a game
-const POWER_OFF = 'PC Portal Shut Down'; // the Sunshine entry that turns the PC off, never shown
+// Sunshine entries that do something on the PC instead of being a game. Never shown, whatever a newer PC offers.
+const TOOLS = 'PC Portal ';
+const POWER_OFF = `${TOOLS}Shut Down`;
+const CLOSE_GAMES = `${TOOLS}Close Games`;
 const BUTTONS = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, start: 9 }; // as the browser counts them
 const COMBOS = ['start+select', 'l3+r3', 'select+r1']; // the same names as in pad.py
 // The engine's own names for its steps, in words that fit under the picture.
@@ -62,7 +65,7 @@ class Portal {
       screen: () => ({ width: 1280, height: 800 }),
       onChange: () => {}, onFocus: () => {},
       menu: null, // (onAction) => ({ send, stop }): the menu over the stream, see menu.js
-      leaveTimeout: 6000, hintDelay: 2500, powerOffTimeout: 90000, closeTimeout: 20000, listAge: 5 * 60000, testAge: 10 * 60000,
+      leaveTimeout: 6000, settleMs: 700, hintDelay: 2500, powerOffTimeout: 90000, closeTimeout: 20000, listAge: 5 * 60000, testAge: 10 * 60000,
       awakePort: 135,
       ...opts,
     };
@@ -72,7 +75,7 @@ class Portal {
     const saved = readJson(this.file('settings.json'));
     this.settings = { ...DEFAULTS };
     for (const k of Object.keys(DEFAULTS)) if (typeof saved[k] === 'string' && valid(k, saved[k])) this.settings[k] = saved[k];
-    this.lib = { apps: [], lastPlayed: {}, minutes: {}, favourites: [], launcher: {}, modes: {}, hidden: [], links: {}, meta: {}, seen: {}, warm: false, homeRouter: '', menuHints: 0, sounds: true, stats: false, calm: false, swap: false, combo: COMBOS[0], buttons: {}, mode: 'auto', ...readJson(this.file('library.json')) };
+    this.lib = { apps: [], lastPlayed: {}, minutes: {}, favourites: [], launcher: {}, modes: {}, hidden: [], own: {}, links: {}, meta: {}, seen: {}, warm: false, homeRouter: '', menuHints: 0, sounds: true, stats: false, calm: false, swap: false, combo: COMBOS[0], buttons: {}, mode: 'auto', ...readJson(this.file('library.json')) };
     this.changes = readJson(path.join(__dirname, 'changes.json'));
     if (this.lib.setupDone === undefined) this.lib.setupDone = !!this.settings.pcHost; // the walk through is for new ones
     if (!fs.existsSync(this.file('library.json'))) this.lib.changesSeen = this.changes.id;
@@ -121,15 +124,15 @@ class Portal {
       hidden: all.filter((t) => this.lib.hidden.includes(t.title)).map((t) => t.title),
       combo: COMBOS.includes(this.lib.combo) ? this.lib.combo : COMBOS[0], buttons: { ...BUTTONS, ...this.lib.buttons },
       helper: !!this.nas(), setup: !this.lib.setupDone, warm: this.lib.warm, news: this.lib.changesSeen === this.changes.id ? null : this.changes.text,
-      played: Object.values(this.lib.minutes).reduce((a, b) => a + b, 0), pinPage: this.settings.pcHost && `https://${this.settings.pcHost}:47990/pin`, canPowerOff: s.pc === 'on' && !!this.powerApp, sounds: this.lib.sounds, stats: this.lib.stats, calm: this.lib.calm, swap: this.lib.swap, mode: this.lib.mode, settings: this.settings, missing: this.missing,
-      plan: plan(this.lib.mode, s.link, away, this.o.screen()),
-      words: Object.fromEntries(MODES.map((m) => [m, plan(m, s.link, away, this.o.screen()).words])),
+      played: Object.values(this.lib.minutes).reduce((a, b) => a + b, 0), pinPage: this.settings.pcHost && `https://${this.settings.pcHost}:47990/pin`, canPowerOff: s.pc === 'on' && !!this.powerApp, canCloseGames: s.pc === 'on' && !!this.closeApp, canWake: !s.away || !!this.settings.nasAway, sounds: this.lib.sounds, stats: this.lib.stats, calm: this.lib.calm, swap: this.lib.swap, mode: this.lib.mode, own: this.lib.own, settings: this.settings, missing: this.missing,
+      plan: plan(this.lib.mode, s.link, away, this.o.screen(), this.lib.own),
+      words: Object.fromEntries(MODES.map((m) => [m, plan(m, s.link, away, this.o.screen(), this.lib.own).words])),
     };
   }
 
   // One tile per game: apps with the same title and different launchers share one.
   tiles() {
-    const known = this.lib.apps.filter((a) => a.name !== POWER_OFF);
+    const known = this.lib.apps.filter((a) => !a.name.startsWith(TOOLS));
     const apps = known.length ? known : [{ id: 0, name: 'Desktop', art: null }];
     const tiles = new Map();
     for (const app of apps) {
@@ -156,6 +159,8 @@ class Portal {
     }
     return [...tiles.values()].sort((a, b) => b.running - a.running || b.last - a.last || a.title.localeCompare(b.title));
   }
+
+  get closeApp() { return this.lib.apps.find((a) => a.name === CLOSE_GAMES); }
 
   get powerApp() { return this.lib.apps.find((a) => a.name === POWER_OFF); }
 
@@ -198,7 +203,9 @@ class Portal {
       }
     }
     this.scanning = false;
-    this.set({ scan: { text } });
+    const scan = { text };
+    this.set({ scan });
+    setTimeout(() => { if (this.state.scan === scan && !this.closed) this.set({ scan: null }); }, 20000).unref(); // old news
   }
 
   // Out of the list, or back in it. Nothing happens to the game on the PC.
@@ -434,7 +441,8 @@ class Portal {
     const { state } = await this.ts.status();
     const kind = !this.ts.bin ? null : this.ts.ours ? 'ours' : 'other';
     const password = (await sys.run('passwd', ['-S'], { timeout: 3000 })).out.split(' ')[1]; // NP: none was ever set
-    this.set({ ts: { kind, noPassword: password === 'NP', signedIn: ['Running', 'Stopped', 'Starting'].includes(state), broken: !!kind && state === 'Unavailable', version: kind ? await this.ts.version() : null } });
+    const ip = kind && state !== 'NeedsLogin' ? (await sys.run(this.ts.bin, ['ip', '-4'], { timeout: 5000 })).out.trim().split('\n')[0] : '';
+    this.set({ ts: { kind, ip: /^[\d.]+$/.test(ip) ? ip : '', noPassword: password === 'NP', signedIn: ['Running', 'Stopped', 'Starting'].includes(state), broken: !!kind && state === 'Unavailable', version: kind ? await this.ts.version() : null } });
   }
 
   // install also updates and repairs. The password goes to sudo and is kept nowhere. Resolves {ok, error}.
@@ -497,7 +505,9 @@ class Portal {
     this.ts.cancel(); // a sign-in still waiting from last time would hold the queue
     this.abort?.abort();
     let arrived = false;
+    const turn = this.turn = (this.turn || 0) + 1;
     return this.serial(async () => {
+      if (turn !== this.turn) return; // a newer one is waiting behind it
       await this.testing;
       this.loginSkipped = false;
       this.set({ pc: 'checking', link: null, login: null, error: null });
@@ -763,7 +773,11 @@ class Portal {
       this.state.paired = null;
     }
     this.appsStale = true;
-    this.connect();
+    clearTimeout(this.soon);
+    if (Object.keys(changed).join() === 'location') {
+      this.set({ pc: 'checking' });
+      this.soon = setTimeout(() => this.connect(), this.o.settleMs);
+    } else this.connect();
     return { ok: true };
   }
 
@@ -826,7 +840,7 @@ class Portal {
     this.said = null;
     this.warned = false;
     const started = Date.now();
-    const mode = () => plan(this.modeOf(real.name), this.state.link, !!this.state.away, this.o.screen());
+    const mode = () => plan(this.modeOf(real.name), this.state.link, !!this.state.away, this.o.screen(), this.lib.own);
     this.hinted = false;
     this.menuUp = false;
     this.menu = this.o.menu?.((a) => this.fromMenu(a), this.view().combo) || null;
@@ -834,7 +848,7 @@ class Portal {
     let r;
     do { // again with other picture settings when the menu asked for that
       this.after = null;
-      r = await this.moonlightRun(sys.streamArgs(this.pcHost(), real.name, mode(), this.lib.stats, this.lib.swap), { onText: this.follow(real.name), onChild: (c) => { this.moonlight = c; } });
+      r = await this.moonlightRun(sys.streamArgs(this.pcHost(), real.name, mode(), this.lib.stats, this.lib.swap, this.lib.own), { onText: this.follow(real.name), onChild: (c) => { this.moonlight = c; } });
       clearTimeout(this.leaving);
       this.moonlight = null;
       if (this.after === 'again' && !this.closed) {
@@ -950,11 +964,33 @@ class Portal {
     const closed = await this.closeRunning();
     this.set({ busy: null, external: false });
     this.o.onFocus();
-    if (!closed) this.fail('Could not stop the game', 'Try again, or close it on the PC.', () => this.stopGame());
+    if (!closed) this.fail('Could not stop the game', this.closeApp ? 'Try again closes every game that is still open there.' : 'Try again, or close it on the PC.', () => (this.closeApp ? this.closeGames() : this.stopGame()));
     await this.serial(() => this.refresh());
   }
 
   // Windows still asks about unsaved work: the command on the PC does not force anything.
+  // Advanced settings. null puts all of them back.
+  setOwn(change) {
+    if (!change) this.lib.own = {};
+    else for (const [k, v] of Object.entries(change)) if (Object.hasOwn(OWN, k) && OWN[k].includes(v)) this.lib.own[k] = v;
+    this.saveLib();
+    this.set({});
+  }
+
+  // Everything that still runs from a game's folder, also what Sunshine lost sight of.
+  async closeGames() {
+    if (this.state.busy || this.state.external || !this.closeApp) return;
+    this.set({ busy: { kind: 'stopping', all: true }, external: true, error: null });
+    await this.closeRunning();
+    const info = await this.info();
+    const tls = sys.identity(this.o.moonlightConf);
+    const ok = !!info && !!tls && (await sys.launch(this.pcHost(), info.httpsPort, tls, this.closeApp.id)) && (await this.closeRunning());
+    this.set({ busy: null, external: false });
+    this.o.onFocus();
+    if (!ok) this.fail('Could not close the games', 'Try again, or close them through Desktop.', () => this.closeGames());
+    await this.serial(() => this.refresh());
+  }
+
   async powerOff() {
     if (this.state.busy || this.state.external || !this.powerApp) return;
     this.set({ busy: { kind: 'poweroff' }, external: true, error: null });

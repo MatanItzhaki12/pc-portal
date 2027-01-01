@@ -8,9 +8,13 @@ const MARGIN = { auto: 0.75, quality: 0.7, balanced: 0.55, performance: 0.45 }; 
 const SAFE = { home: { auto: 25000, quality: 25000, balanced: 18000, performance: 12000 }, away: { auto: 10000, quality: 10000, balanced: 7000, performance: 5000 } };
 const SMOOTH = { auto: 6000, quality: 7000, balanced: 4500, performance: 0 }; // below this many kbps, 30 fps looks better than 60
 
-// The size is always the screen's own: a smaller picture stretched over the screen looks pixelated,
+// Larger than the screen with the same shape, when there are bits to spare. Common monitors know these modes.
+const FINER = { '1280x800': [1680, 1050] };
+const FINER_FROM = 30000; // kbps
+
+// The size is never below the screen's own: a smaller picture stretched over the screen looks pixelated,
 // which is worse than fewer bits or fewer frames.
-function plan(mode, link, away = false, screen = { width: 1280, height: 800 }) {
+function plan(mode, link, away = false, screen = { width: 1280, height: 800 }, own = {}) {
   if (!MODES.includes(mode)) mode = 'auto';
   const measured = !!link && Number.isFinite(link.mbps) && link.mbps > 0;
   let bitrate;
@@ -23,9 +27,11 @@ function plan(mode, link, away = false, screen = { width: 1280, height: 800 }) {
     bitrate = SAFE[away ? 'away' : 'home'][mode];
   }
 
-  const { width, height } = screen;
-  const fps = bitrate < SMOOTH[mode] ? 30 : 60;
-  const codec = measured && bitrate < 30000 ? 'HEVC' : 'auto';
+  if (own.limit) bitrate = Math.min(bitrate, own.limit * 1000);
+  const finer = own.finer !== 'off' && measured && ['auto', 'quality'].includes(mode) && bitrate >= FINER_FROM && FINER[`${screen.width}x${screen.height}`];
+  const [width, height] = finer || [screen.width, screen.height];
+  const fps = own.fps || (bitrate < SMOOTH[mode] ? 30 : 60);
+  const codec = own.codec || (measured && bitrate < 30000 ? 'HEVC' : 'auto');
 
   let note;
   if (!measured) note = 'Could not test the link, using safe settings.';
@@ -37,4 +43,7 @@ function plan(mode, link, away = false, screen = { width: 1280, height: 800 }) {
   return { mode, width, height, fps, bitrate, codec, words, note };
 }
 
-module.exports = { plan, MODES };
+// What the advanced settings may hold; the first of each is "let PC Portal decide".
+const OWN = { finer: ['', 'off'], codec: ['', 'H.264', 'HEVC', 'AV1'], limit: [0, 10, 20, 40, 60], fps: [0, 30, 60], pacing: ['', 'on'], sound: ['', 'both'] };
+
+module.exports = { plan, MODES, OWN };

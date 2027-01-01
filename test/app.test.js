@@ -30,7 +30,7 @@ const marker = (w) => path.join(w.options.dir, 'tailscale-owned');
 test('plan: home, fast link', () => {
   const link = { delayMs: 4, jitterMs: 1, mbps: 300 };
   assert.deepEqual(['quality', 'balanced', 'performance'].map((m) => plan(m, link).bitrate), [40000, 25000, 15000]);
-  for (const m of ['quality', 'balanced', 'performance']) assert.equal(plan(m, link).words.startsWith('1280 x 800, 60 fps'), true);
+  for (const m of ['quality', 'balanced', 'performance']) assert.equal(plan(m, link).words.startsWith(m === 'quality' ? '1680 x 1050, 60 fps' : '1280 x 800, 60 fps'), true);
   assert.equal(plan('quality', link).codec, 'auto');
   assert.equal(plan('balanced', link).codec, 'HEVC');
 });
@@ -137,7 +137,7 @@ test('home: Tailscale untouched, games listed, link measured, stream and remembe
   await t.p.play(3);
   const stream = t.w.calls('pc-portal-engine').find((c) => c[0] === 'stream');
   assert.deepEqual(stream.slice(-3), ['--', '127.0.0.1', 'Hollow Lantern']);
-  assert.ok(stream.includes('--bitrate') && stream.includes('1280x800'));
+  assert.ok(stream.includes('--bitrate') && stream.includes('1680x1050'));
   v = t.p.view();
   assert.equal(v.error, null);
   assert.equal(v.games[0].id, 3);
@@ -819,4 +819,46 @@ test('battery: time left while it runs down', () => {
   put({ status: 'Discharging', current_now: 0 });
   assert.equal(sys.battery(dir).minutes, null);
   fs.rmSync(dir, { recursive: true });
+});
+
+test('where am I: shown at once, and quick presses connect once', async () => {
+  const t = await setup({ home: true });
+  await t.p.start();
+  t.p.o.settleMs = 100;
+  let made = 0;
+  const real = t.p.detect.bind(t.p);
+  t.p.detect = () => { made++; return real(); };
+  for (const location of ['home', 'away', 'home']) {
+    t.p.saveSettings({ location });
+    assert.deepEqual([t.p.view().settings.location, t.p.view().pc], [location, 'checking']);
+  }
+  await until(() => made && t.p.view().pc === 'on');
+  assert.equal(made, 1);
+  await t.done();
+});
+
+test('close all games: what runs is closed, then the PC clears the rest; its tools are never listed as games', async () => {
+  const t = await setup({ home: true, tls: true }, (w) => w.set({ currentGame: 3, apps: [...w.state().apps, ['PC Portal Close Games', 77], ['PC Portal Something New', 78]] }));
+  await t.p.start();
+  assert.equal(t.p.view().canCloseGames, true);
+  assert.ok(![...t.p.view().games, ...t.p.view().screens].some((g) => g.title.startsWith('PC Portal')));
+  await t.p.closeGames();
+  assert.deepEqual([t.w.launched, t.p.view().error, t.p.view().busy, t.p.view().runningId], [['77'], null, null, 0]);
+  await t.done();
+});
+
+test('advanced settings: only known values, used for the stream, and all put back at once', async () => {
+  const link = { mbps: 300, delayMs: 3, jitterMs: 1 };
+  const own = (o) => plan('auto', link, false, undefined, o);
+  assert.deepEqual([own({}).width, own({ finer: 'off' }).width, own({ limit: 20 }).bitrate, own({ fps: 30 }).fps, own({ codec: 'AV1' }).codec], [1680, 1280, 20000, 30, 'AV1']);
+  const t = await setup({ home: true });
+  await t.p.start();
+  t.p.setOwn({ limit: 20, pacing: 'on', codec: 'nonsense', __proto__x: 1 });
+  assert.deepEqual(t.p.view().own, { limit: 20, pacing: 'on' });
+  await t.p.play(3);
+  const args = t.w.calls('pc-portal-engine').filter((c) => c[0] === 'stream').at(-1);
+  assert.ok(args.includes('--frame-pacing') && args[args.indexOf('--bitrate') + 1] <= 20000);
+  t.p.setOwn(null);
+  assert.deepEqual(new Portal(t.w.options).view().own, {});
+  await t.done();
 });

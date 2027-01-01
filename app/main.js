@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { Portal } = require('./core');
+const platform = require('./platform');
 
 let win;
 let portal;
@@ -59,12 +60,15 @@ function start() {
     combo: () => portal.nextCombo(),
     wake: () => { portal.turnOn(); },
     powerOffAndExit: async () => { await portal.powerOff(); if (!portal.state.error) app.quit(); },
+    own: (change) => portal.setOwn(change),
+    closeGames: () => { portal.closeGames(); },
     powerOff: () => { portal.powerOff(); },
     mode: (m) => portal.setMode(m?.mode ?? null, m?.title ? String(m.title) : undefined),
     finishSetup: () => portal.finishSetup(),
     newsRead: () => portal.newsRead(),
     forgetPc: () => { portal.forgetPc(); },
     report: () => portal.writeReport(),
+    keyboard: (open) => { platform.keyboard(!!open); },
     findPc: () => { portal.findPc(); },
     tsSetup: (a) => portal.tsSetup(String(a?.what), String(a?.password ?? '')),
     tsSignIn: () => { portal.tsSignIn(); },

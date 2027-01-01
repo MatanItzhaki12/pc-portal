@@ -11,7 +11,7 @@ let state = null;
 let tab = 'play';
 let selected = null; // title of the game the portal shows
 let picked = false; // the user chose it, so a list that loads later must not move it
-let filter = 'all';
+let filter = localStorage.getItem('filter') || 'all';
 let query = '';
 let local = null; // overlay owned by the UI: {type: 'exit' | 'keypad' | 'search' | 'launcher' | 'switch' | 'stop' | 'hide'}
 let overlayKey = '';
@@ -20,6 +20,7 @@ let lastRunning = 0;
 const place = {}; // tab -> what had the focus there
 
 const TABS = ['play', 'library', 'pc', 'settings'];
+let advanced = false; // shown until the app closes
 let cameFrom = 'play'; // the tab behind a game's page
 const RECENT = 12;
 const FIELDS = [
@@ -175,7 +176,7 @@ function drawGame() {
     $('#logo').dataset.key = key;
     $('#logo').replaceChildren(g.logo ? el('img', { src: g.logo, alt: g.title }) : el('h1', { textContent: g.title, className: g.title.length > 24 ? 'long' : '' }));
   }
-  $('#facts').textContent = [g.last ? `Played ${day(g.last)}` : 'Not played here yet', hours(g.minutes), { full: 'controller', partial: 'some controller support', mouse: 'needs the mouse' }[g.pad]].filter(Boolean).join(', ');
+  $('#facts').textContent = [g.last ? `Played ${day(g.last)}` : 'Not played here yet', hours(g.minutes), g.genre, { full: 'controller', partial: 'some controller support', mouse: 'needs the mouse' }[g.pad]].filter(Boolean).join(', ');
   const ask = (type) => () => { local = { type }; render(); };
   const order = [null, ...Object.keys(MODES)];
   rows($('#options'), [
@@ -220,7 +221,7 @@ function drawShelf() {
 }
 
 const found = () => [...state.games]
-  .filter(FILTERS.find((f) => f[0] === filter)[2])
+  .filter((FILTERS.find((f) => f[0] === filter) || FILTERS[0])[2])
   .filter((g) => g.title.toLowerCase().includes(query.toLowerCase()))
   .sort((a, b) => (sort === 'last' ? b.last - a.last : sort === 'most' ? b.minutes - a.minutes : sort === 'added' ? b.added - a.added : 0) || a.title.localeCompare(b.title));
 
@@ -247,7 +248,7 @@ function surprise() {
 function drawLibrary() {
   const at = $('#filters').contains(focused) ? [...$('#filters').children].indexOf(focused) : -1;
   $('#filters').replaceChildren(...FILTERS.map(([id, label, test]) => {
-    const b = button(`${label} ${state.games.filter(test).length}`, () => { filter = id; render(); });
+    const b = button(`${label} ${state.games.filter(test).length}`, () => { filter = id; localStorage.setItem('filter', id); render(); });
     b.classList.toggle('on', id === filter);
     return b;
   }), (() => { const b = button(query ? `Search: ${query}` : 'Search', openSearch); b.classList.toggle('on', !!query); return b; })(),
@@ -269,24 +270,26 @@ function drawPc() {
     el('div', { className: 'big', textContent: state.measuring ? '...' : delay ?? '--' }),
     el('div', { className: 'unit', textContent: state.measuring ? 'Testing the connection' : 'ms delay to home' }),
     el('div', { className: 'ticks' }, ...Array.from({ length: 12 }, (_, i) => { const b = el('b', { className: i < lit ? 'on' : '' }); b.style.setProperty('--i', i); return b; })),
-    el('p', { textContent: link ? `${Math.round(link.mbps)} Mbps measured. ${link.mbps < 25 && state.band !== 'cable' ? 'Move closer to the router for a sharper picture.' : plan.note}` : state.helper ? plan.note : 'No speed test without a helper at home. Pick a higher picture in Settings if yours looks soft.' }),
+    el('p', { textContent: link ? `${Math.round(link.mbps)} Mbps measured. ${link.mbps < 25 && state.band !== 'cable' ? (state.band === '2.4' ? 'This is slow 2.4 GHz Wi-Fi. Choose the 5 GHz one for a sharper picture.' : 'Move closer to the router for a sharper picture.') : plan.note}` : state.helper ? plan.note : 'No speed test without a helper at home. Pick a higher picture in Settings if yours looks soft.' }),
     el('div', { className: 'tiles' },
       tile(`${plan.width}`, `x ${plan.height}`), tile(`${plan.fps}`, 'fps'), tile(`${plan.bitrate / 1000}`, 'Mbps used'),
       state.band === 'cable' ? tile('Cable', 'network') : tile(state.band || '--', 'GHz Wi-Fi', link?.mbps < 25), tile(link ? `${Math.round(link.jitterMs)}` : '--', 'ms jitter', link?.jitterMs > 15), tile(state.away ? 'Away' : 'Home', state.away ? 'Tailscale' : 'network')));
 
   const screen = (name) => state.screens.find((t) => t.launchers[0].app === name);
   const start = (t) => () => (t ? play(t.id) : send('retest'));
+  const ask = (type) => () => { local = { type }; render(); };
   const on = state.pc === 'on';
   const items = [
     ['desktop', 'Desktop', screen('Desktop')?.running ? 'Open now' : 'Your Windows screen', start(screen('Desktop')), !screen('Desktop')],
     ['bigpicture', 'Big Picture', screen('Steam Big Picture')?.running ? 'Open now' : "Steam's big screen mode", start(screen('Steam Big Picture')), !screen('Steam Big Picture')],
     on ? ['power', 'Shut down PC', state.canPowerOff ? 'Play wakes it again' : 'Not set up on the PC', () => { if (state.canPowerOff) { local = { type: 'poweroff' }; render(); } }, !state.canPowerOff]
-      : ['power', 'Turn on PC', state.pc === 'asleep' ? 'It is off now' : 'Looking for it', () => send('wake'), state.pc !== 'asleep'],
+      : !state.canWake ? null : ['power', 'Turn on PC', state.pc === 'asleep' ? 'It is off now' : 'Looking for it', () => send('wake'), state.pc !== 'asleep'],
+    ...(state.canCloseGames ? [['close', 'Close all games', 'If one stays open', ask('close-games')]] : []),
     ['rescan', 'Find games', state.scan?.text || 'Looks for new and deleted ones', () => send('rescan'), !!state.scan?.busy],
     ...(state.helper ? [['test', 'Test connection', state.measuring ? 'Testing now' : 'Takes a few seconds', () => send('retest')]] : []),
   ];
   const at = focused?.closest('#screens') ? focused.dataset.row : null;
-  $('#screens').replaceChildren(...items.map(([id, label, note, run, off]) => {
+  $('#screens').replaceChildren(...items.filter(Boolean).map(([id, label, note, run, off]) => {
     const picture = el('canvas', { width: 24, height: 18 });
     Scene.icon(picture, id === 'power' && !on ? 'wake' : id);
     const b = el('button', { className: off ? 'off' : '', onclick: run }, picture, el('strong', { textContent: label }), el('span', { textContent: note }));
@@ -304,6 +307,12 @@ function drawSettings() {
   const ts = state.ts;
   const field = ([key, label, none]) => [key, label, state.settings[key] || none, () => { local = { type: 'keypad', key, label, value: state.settings[key] }; render(); }];
   const ask = (type, more) => () => { local = { type, ...more }; render(); };
+  const pick = (key, label, names) => { // the keys of an object are text; numbers must go back as numbers
+    const all = Object.keys(names);
+    const now = String(state.own[key] || (all.includes('0') ? 0 : ''));
+    const next = all[(all.findIndex((k) => k === now) + 1) % all.length];
+    return [`own-${key}`, label, names[now], () => send('own', { [key]: all.includes('0') ? Number(next) : next })];
+  };
   const groups = [
     ['Buttons', [
       ...ACTIONS.map(([action, label]) => [`button-${action}`, label, keyName(action), () => { local = { type: 'bind', action, label }; render(); }]),
@@ -322,8 +331,18 @@ function drawSettings() {
       ['sounds', 'Menu sounds', word(state.sounds), flip('sounds')],
       ['calm', 'Fewer animations', word(state.calm), flip('calm')],
     ]],
+    ['Advanced', !advanced ? [['advanced', 'Show advanced settings', '', () => { advanced = true; render(); }]] : [
+      pick('finer', 'Finer picture than the screen', { '': 'When there is room', off: 'Off' }),
+      pick('limit', 'Most data for the picture', { 0: 'No limit', 10: '10 Mbps', 20: '20 Mbps', 40: '40 Mbps', 60: '60 Mbps' }),
+      pick('fps', 'Frames per second', { 0: 'Automatic', 30: '30', 60: '60' }),
+      pick('codec', 'Video format', { '': 'Automatic', 'H.264': 'H.264', HEVC: 'HEVC', AV1: 'AV1' }),
+      pick('pacing', 'Even out frames', { '': 'Off, least delay', on: 'On, smoother' }),
+      pick('sound', 'Sound', { '': 'Only here', both: 'Here and on the PC' }),
+      ['own-reset', 'Put advanced settings back', '', () => send('own', null)],
+    ]],
     ['Away from home', ts.kind && !ts.broken ? [
-      ['ts-sign', 'Tailscale account', ts.signedIn ? 'Signed in' : 'Sign in', ts.signedIn ? ask('ts-out') : () => send('tsSignIn')],
+      ['ts-sign', 'Tailscale account', ts.signedIn ? `Signed in${ts.ip ? `, ${ts.ip}` : ''}` : 'Sign in', ts.signedIn ? ask('ts-out') : () => send('tsSignIn')],
+      ['ts-guide', 'What to change in Tailscale', 'Step by step', ask('ts-guide')],
       ['ts-auto', 'Turn Tailscale on when away', state.settings.tailscale === 'auto' ? 'By itself' : 'Never', () => send('save', { tailscale: state.settings.tailscale === 'auto' ? 'off' : 'auto' })],
       field(['pcAway', "Your PC's address in Tailscale", 'Same as at home']),
       ...(ts.kind === 'ours' ? [['ts-update', 'Update Tailscale', ts.version || '', ask('ts-pass', { what: 'install', value: '' })], ['ts-remove', 'Remove Tailscale', '', ask('ts-pass', { what: 'remove', value: '' })]]
@@ -440,9 +459,12 @@ function overlayContent() {
   if (local?.type === 'bind') return ['bind', [h2(local.label), p(`Now on ${keyName(local.action)}. Press the button you want instead.`), p('The two buttons trade places. Wait 6 seconds to leave it as it is.')]];
   if (local?.type === 'exit') return ['exit', [h2('Close PC Portal?'), p(state.runningId ? 'Your game keeps running on the PC.' : state.away ? 'Tailscale goes back to how it was.' : 'See you next time.'),
     row(button('Stay', closeLocal, true), button('Close', () => send('exit')), ...(state.canPowerOff ? [button('Close and shut down PC', async () => { closeLocal(); await send('powerOffAndExit'); })] : []))]];
+  if (local?.type === 'close-games') return ['close-games', [h2('Close every game on your PC?'), p('Each game is asked to close first and ended after ten seconds. Progress you did not save is lost.'),
+    row(button('Keep them', closeLocal, true), button('Close all', () => { closeLocal(); send('closeGames'); }))]];
+  if (local?.type === 'ts-guide') return guide();
   if (local?.type === 'forget') return ['forget', [h2('Set up another PC?'), p('PC Portal forgets the address of this one and starts its setup again. Nothing changes on the PC.'), row(button('Keep it', closeLocal, true), button('Start setup', () => { local = null; step = 'pc'; send('forgetPc'); }))]];
   if (local?.type === 'keypad') return keypad();
-  if (local?.type === 'ts-pass' && state.ts.noPassword) return ['ts-nopass', [h2('The Deck needs a password'), p('Installing Tailscale needs it, and this Deck has none yet. Hold the power button, choose Switch to Desktop, then open System Settings, Users and set one.'),
+  if (local?.type === 'ts-pass' && state.ts.noPassword) return ['ts-nopass', [h2('The Deck needs a root password'), p('Installing Tailscale needs it, and this Deck has none yet. Hold the power button, choose Switch to Desktop, then open System Settings, Users and set one.'),
     p('Come back here after that.'), row(button('OK', closeLocal, true))]];
   if (local?.type === 'ts-pass') return password();
   if (local?.type === 'ts-work') return ['ts-work', [h2('One moment'), p(state.tsStep || 'Starting'), p('Downloading can take a few minutes.')]];
@@ -545,8 +567,8 @@ function setupPage() {
     const ready = state.ts.kind && state.ts.signedIn && !state.ts.broken;
     return [`setup away ${ready ? 1 : 0}`, [dots, h2(ready ? 'Ready to play anywhere' : 'Play away from home?'),
       p(ready ? 'Tailscale is signed in. PC Portal turns it on when you are out, and off again after.' : 'Tailscale is a free, private link between your own devices. With it you reach your PC from any Wi-Fi.'),
-      ...(ready ? [p('Your PC needs a way in too: install Tailscale on it and enter its address in Settings, or share a route from a device at home.')] : []),
-      row(...(ready ? [next('Next', 'done')] : [state.ts.kind && !state.ts.broken ? button('Sign in', () => send('tsSignIn'), true) : button('Set it up', () => { local = { type: 'ts-pass', what: 'install', value: '' }; render(); }, true), next('Maybe later', 'done', false)]))]];
+      ...(ready ? [p('A few things must be changed in your Tailscale account before it works from outside. Settings has this guide too.')] : []),
+      row(...(ready ? [button('Show me how', () => { local = { type: 'ts-guide' }; render(); }, true), next('Next', 'done', false)] : [state.ts.kind && !state.ts.broken ? button('Sign in', () => send('tsSignIn'), true) : button('Set it up', () => { local = { type: 'ts-pass', what: 'install', value: '' }; render(); }, true), next('Maybe later', 'done', false)]))]];
   }
   const engine = state.engine ? 'Everything is ready.' : `One part is still on its way: ${state.updates.engine || 'starting'}.`;
   return [`setup done ${state.engine ? 1 : 0}`, [dots, h2('All set'), p(engine), el('ul', {}, el('li', { textContent: `In a game, press ${COMBOS[state.combo]} together for the menu.` }), el('li', { textContent: 'The picture fits itself to your connection.' }),
@@ -557,24 +579,35 @@ const pcChoices = (list) => el('div', { className: 'choices' }, ...list.slice(0,
 
 function findPc() { local = { type: 'find' }; send('findPc'); render(); }
 
-const LETTERS = [...'1234567890', ...'qwertyuiop', ...'asdfghjkl-', ...'zxcvbnm_.@'];
-const SYMBOLS = [...'!"#$%&\'()*', ...'+,/:;<=>?[', ...'\\]^`{|}~', ' '];
-
-// The Deck's own password, for the one step that needs it. It stays in this window until it is sent.
+// The one step that needs root. Typed with the Deck's keyboard; it stays in this window until it is sent.
 function password() {
-  const set = (v) => { local.value = v.slice(0, 200); local.error = ''; render(); };
-  const keys = (local.symbols ? SYMBOLS : LETTERS).map((c) => { const k = local.shift ? c.toUpperCase() : c; return button(k === ' ' ? 'Space' : k, () => set(local.value + k)); });
-  keys[0].dataset.first = '1';
-  return [`ts-pass ${local.symbols ? 1 : 0}`, [h2('Your Deck password'), p(local.error || `Needed once, to ${local.what === 'remove' ? 'remove' : 'install'} Tailscale. PC Portal does not keep it.`, local.error ? 'error-text' : ''),
+  return ['ts-pass', [h2('Your root password'), p(local.error || `The sudo password you set in Desktop Mode, not your Steam one. Needed once to ${local.what === 'remove' ? 'remove' : 'install'} Tailscale, and not kept.`, local.error ? 'error-text' : ''),
     el('div', { className: 'entry', textContent: '*'.repeat(local.value.length) }),
-    el('div', { className: 'keypad password' }, ...keys),
-    row(button('Shift', () => { local.shift = !local.shift; render(); }, local.shift), button(local.symbols ? 'Letters' : 'Symbols', () => { local.symbols = !local.symbols; render(); }),
-      button('Delete', () => set(local.value.slice(0, -1))), button(local.what === 'remove' ? 'Remove' : 'Install', sendPassword), button('Cancel', closeLocal))]];
+    row(button('Log in', sendPassword, true), button('Keyboard', () => send('keyboard', true)), button('Back', closeLocal))], 'typing'];
+}
+
+// What only the owner of the Tailscale account can do, one thing per page.
+function guide() {
+  const pc = state.settings.pcHost || 'your PC';
+  const pages = [
+    ['Who lets you in?', ['Best: a device at home that is always on and has Tailscale, like a NAS. Run this on it:'], `tailscale set --advertise-routes=${pc}/32`,
+      "Or install Tailscale on your PC and enter its address in Settings. Then this Deck can't wake the PC while you are away."],
+    ['Approve the route', ['Skip this if Tailscale is on the PC itself. On your phone or PC, open the page below. Choose the device at home, its three dots, Edit route settings, and tick your PC.'], 'login.tailscale.com/admin/machines'],
+    ['Stay signed in', ['On the same page, find this Deck, press its three dots and choose Disable key expiry. Otherwise it is signed out after some months.'], state.ts.ip ? `This Deck is ${state.ts.ip}` : 'login.tailscale.com/admin/machines'],
+    ['Your own access rules?', [`Only if you changed them before. Let ${state.ts.ip || 'this Deck'} reach ${state.settings.pcAway || pc} on TCP 47984, 47989, 48010 and UDP 47998 to 48000${state.settings.nasAway ? `, and ${state.settings.nasAway} on TCP 47900` : ''}.`], 'login.tailscale.com/admin/acls'],
+    ['Try it', ["Connect the Deck to your phone's hotspot and open PC Portal. It should say Away, with your PC on."], ''],
+  ];
+  const at = local.page || 0;
+  const [title, lines, code, more] = pages[at];
+  const turn = (n) => () => { local.page = n; sound('open'); render(); };
+  return [`ts-guide ${at}`, [el('div', { className: 'steps' }, ...pages.map((x, i) => el('i', { className: i < at ? 'past' : i === at ? 'now' : '' }))), h2(title), ...lines.map((t) => p(t)), ...(code ? [p(code, 'url')] : []), ...(more ? [p(more)] : []),
+    row(at < pages.length - 1 ? button('Next', turn(at + 1), true) : button('Done', closeLocal, true), ...(at === pages.length - 1 ? [button('Try now', () => { closeLocal(); send('reconnect'); go('pc'); })] : []), ...(at ? [button('Previous', turn(at - 1))] : []), ...(at < pages.length - 1 ? [button('Later', closeLocal)] : []))]];
 }
 
 async function sendPassword() {
   const { what, value } = local;
-  if (!value) return;
+  if (!value) return send('keyboard', true);
+  send('keyboard', false);
   local = { type: 'ts-work' };
   render();
   const r = await send('tsSetup', { what, password: value });
@@ -596,13 +629,9 @@ function qrCode(text) {
 }
 
 function keypad() {
-  const type = (c) => { local.value = (c === null ? local.value.slice(0, -1) : local.value + c).slice(0, 64); local.bad = false; render(); };
-  const keys = [...'123456', ...'7890AB', ...'CDEF.:'].map((c) => button(c, () => type(c)));
-  keys[0].dataset.first = '1';
   return [`keypad ${local.key}`, [h2(local.label), el('div', { className: 'entry', textContent: local.value }),
     ...(local.bad ? [p('That does not look right. Check it and try again.', 'error-text')] : []),
-    el('div', { className: 'keypad' }, ...keys),
-    row(button('Delete', () => type(null)), button('Clear', () => { local.value = ''; render(); }), button('Save', saveField), button('Cancel', closeLocal))]];
+    row(button('Save', saveField, true), button('Keyboard', () => send('keyboard', true)), button('Clear', () => { local.value = ''; render(); }), button('Back', closeLocal))], 'typing'];
 }
 
 async function saveField() {
@@ -613,13 +642,10 @@ async function saveField() {
 }
 
 function search() {
-  const type = (c) => { query = (c === null ? query.slice(0, -1) : query + c).slice(0, 30); render(); };
-  const keys = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', ...'0123456789'].map((c) => button(c, () => type(c.toLowerCase())));
-  keys[0].dataset.first = '1';
   const n = found().length;
+  const show = () => { closeLocal(); place.library = query && found().length ? `#grid [data-title="${CSS.escape(found()[0].title)}"]` : null; focused = null; ensureFocus(); };
   return ['search', [h2('Search your games'), el('div', { className: 'entry', textContent: query }), p(query ? `${n} ${n === 1 ? 'game' : 'games'}` : 'Type a part of the name.'),
-    el('div', { className: 'keypad letters' }, ...keys),
-    row(button('Space', () => type(' ')), button('Delete', () => type(null)), button('Clear', () => { query = ''; render(); }), button('Show', () => { closeLocal(); place.library = query && found().length ? `#grid [data-title="${CSS.escape(found()[0].title)}"]` : null; focused = null; ensureFocus(); }))]];
+    row(button('Show', show, true), button('Keyboard', () => send('keyboard', true)), button('Clear', () => { query = ''; render(); }))], 'typing'];
 }
 
 function closeLocal() { local = null; render(); }
@@ -629,7 +655,7 @@ function drawOverlay() {
   const content = overlayContent();
   const overlay = $('#overlay');
   if (!content) {
-    if (!overlay.hidden) { overlay.hidden = true; overlayKey = ''; focused = null; ensureFocus(); }
+    if (!overlay.hidden) { if (/^(ts-pass|search|keypad)/.test($('#dialog').dataset.key)) send('keyboard', false); overlay.hidden = true; overlayKey = ''; $('#dialog').dataset.key = ''; focused = null; ensureFocus(); }
     return;
   }
   const [key, children, kind] = content;
@@ -641,6 +667,8 @@ function drawOverlay() {
   lastMarkup = children.map((c) => c.outerHTML).join('');
   overlayKey = key;
   if (same) return;
+  if (/^(ts-pass|search|keypad)/.test(key) && $('#dialog').dataset.key !== key) send('keyboard', true);
+  $('#dialog').dataset.key = key;
   $('#dialog').className = kind || '';
   $('#dialog').replaceChildren(...children);
   focused = null;
@@ -660,7 +688,7 @@ function drawHints() {
   else if (tab === 'pc') hints = [hint('A', 'Select'), hint('Y', 'Test again'), hint('B', 'Back')];
   else if (tab === 'settings') hints = [hint('A', 'Change'), hint('B', 'Back')];
   else if (tab === 'game') hints = [hint('A', 'Select'), ...(g.running ? [hint('X', 'Close game')] : []), hint('Y', g.favourite ? 'Remove favourite' : 'Favourite'), hint('B', 'Back')];
-  else if (tab === 'library') hints = [hint('A', 'Open'), hint('X', 'Search'), hint('Y', g.favourite ? 'Remove favourite' : 'Favourite'), hint('L2 R2', 'Skip'), hint('B', 'Back')];
+  else if (tab === 'library') hints = [hint('A', 'Open'), hint('X', 'Search'), hint('Y', g.favourite ? 'Remove favourite' : 'Favourite'), hint('L2 R2', 'Category'), hint('B', 'Back')];
   else hints = [hint('A', 'Select'), ...(g.running ? [hint('X', 'Close game')] : []), hint('Y', g.favourite ? 'Remove favourite' : 'Favourite'), hint('L2 R2', 'Skip'), hint('B', 'Exit')];
   $('#hints').replaceChildren(...hints);
 }
@@ -755,16 +783,25 @@ function act(action) {
   else if (action === 'lb' || action === 'rb') go(TABS[Math.max(0, Math.min(TABS.length - 1, TABS.indexOf(tab === 'game' ? cameFrom : tab) + (action === 'rb' ? 1 : -1)))]);
   else if (action === 'lt' || action === 'rt') {
     const step = action === 'rt' ? 1 : -1;
-    const jump = { play: 5, library: 14 }[tab]; // in the library that is two rows
-    const all = jump ? [...document.querySelectorAll(tab === 'play' ? '#shelf .capsule' : '#grid .capsule')] : [];
-    const at = all.includes(focused) ? focused : all.find((c) => c.dataset.title === selected);
-    if (tab === 'library' && sort === 'name' && all.length) { // by letter; everything that is not one counts as the first
-      const letter = (c) => { const l = c.dataset.title[0].toUpperCase(); return l >= 'A' && l <= 'Z' ? l : '#'; };
-      const first = all.filter((c, i) => !i || letter(c) !== letter(all[i - 1]));
-      const now = first.findLastIndex((c) => all.indexOf(c) <= all.indexOf(at));
-      return focus(first[Math.max(0, Math.min(first.length - 1, now + step))]);
+    if (tab === 'library') {
+      const ids = FILTERS.map((f) => f[0]);
+      filter = ids[(ids.indexOf(filter) + step + ids.length) % ids.length];
+      localStorage.setItem('filter', filter);
+      $('#grid').scrollTop = 0;
+      sound('move');
+      render();
+      const first = $('#grid .capsule');
+      return focus(first || $('#filters').children[ids.indexOf(filter)], true);
     }
-    if (all.length) focus(all[Math.max(0, Math.min(all.length - 1, all.indexOf(at) + step * jump))]);
+    if (tab === 'settings') { // from heading to heading
+      const heads = [...document.querySelectorAll('#rows h3')].map((h) => h.nextElementSibling);
+      const list = [...$('#rows').children];
+      const now = heads.findLastIndex((h) => list.indexOf(h) <= list.indexOf(focused));
+      return focus(heads[Math.max(0, Math.min(heads.length - 1, now + step))]);
+    }
+    const all = tab === 'play' ? [...document.querySelectorAll('#shelf .capsule')] : [];
+    const at = all.includes(focused) ? focused : all.find((c) => c.dataset.title === selected);
+    if (all.length) focus(all[Math.max(0, Math.min(all.length - 1, all.indexOf(at) + step * 5))]);
   } else if (action === 'start') go(tab === 'settings' ? 'play' : 'settings');
 }
 

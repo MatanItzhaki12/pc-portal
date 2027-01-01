@@ -63,6 +63,10 @@ async function world(opts = {}) {
     w.cancels = 0;
     w.tls = await new Promise((resolve) => {
       const s = https.createServer({ key, cert }, (req, res) => {
+        if (req.url.startsWith('/launch')) {
+          (w.launched ||= []).push(new URL(req.url, 'https://x').searchParams.get('appid'));
+          return res.end('<root status_code="200"><gamesession>1</gamesession></root>');
+        }
         if (req.url.startsWith('/cancel')) {
           w.cancels++;
           if (!w.ignoresCancel) setTimeout(() => w.set({ currentGame: 0 }), 300); // the game takes a moment

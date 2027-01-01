@@ -7,10 +7,12 @@
 
 Takes the newest release from GitHub, checks its SHA-256, and adds PC Portal to Steam with its pictures. Needs no root.
 """
+import base64
 import fcntl
 import hashlib
 import os
 import platform
+import queue
 import re
 import shutil
 import struct
@@ -18,6 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -33,6 +36,8 @@ STEAM = HOME / ".local/share/Steam"
 OUR_TAILSCALE = Path("/opt/pc-portal-tailscale")
 PACKAGE = re.compile(r"([0-9a-f]{64})\s+\*?(pc-portal-\d+\.\d+\.\d+-linux-x64\.tar\.gz)")
 NEEDED = 900 << 20
+ASSETS = {}  # build.sh puts the pictures and the font here, so that this stays one file
+ICON = HOME / ".local/share/icons/hicolor/256x256/apps/pc-portal.png"
 ART = {"tall": "p", "wide": "", "hero": "_hero", "logo": "_logo"}
 
 
@@ -76,6 +81,9 @@ class Window:
         else:
             print(f"\n{text}", file=sys.stderr if error else sys.stdout, flush=True)
 
+    def finished(self, text):
+        self.tell(text)
+
     def password(self):
         if self.gui:
             r = self.zenity("--password")
@@ -106,6 +114,225 @@ class Window:
             self.bar.terminate()
             self.bar.wait()
             self.bar = None
+
+
+def asset(name):
+    """A picture or the font: inside this file once it is built, from the source folders before that."""
+    if name in ASSETS:
+        return base64.b64decode(ASSETS[name])
+    root = Path(__file__).resolve().parent.parent
+    return next(f for f in (root / "art" / name, root / "app/ui/fonts" / name) if f.exists()).read_bytes()
+
+
+class PixelWindow:
+    """The same questions as Window, in one window that looks like PC Portal. The installer runs in a thread of its own
+    and waits here for answers; only the main thread draws."""
+
+    silent = False
+    gui = True
+    W, H = 960, 600
+    WHITE, DIM, INK, PANEL, BLUE, ORANGE = "#f4f7ff", "#9fb0cf", "#07090f", "#1b2338", "#2ea8ff", "#ff8a1f"
+
+    def __init__(self):
+        import tkinter
+        self.tk = tkinter
+        self.fonts = tempfile.TemporaryDirectory()
+        folder = Path(self.fonts.name)
+        (folder / "jersey.ttf").write_bytes(asset("jersey10.ttf"))
+        (folder / "fonts.conf").write_text(f'<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><include ignore_missing="yes">/etc/fonts/fonts.conf</include>'
+                                           f"<dir>{folder}</dir><cachedir>{folder}/cache</cachedir></fontconfig>")
+        before = os.environ.get("FONTCONFIG_FILE")
+        os.environ["FONTCONFIG_FILE"] = str(folder / "fonts.conf")
+        try:
+            self.root = tkinter.Tk(className="pc-portal-installer")
+            self.root.title("PC Portal")
+            self.root.geometry(f"{self.W}x{self.H}")
+            self.root.resizable(False, False)
+            self.c = tkinter.Canvas(self.root, width=self.W, height=self.H, highlightthickness=0, bg=self.INK)
+            self.c.pack()
+            strip = tkinter.PhotoImage(data=base64.b64encode(asset("installer-scene.png")))
+            self.frames = []
+            for i in range(8):
+                part = tkinter.PhotoImage()
+                part.tk.call(part, "copy", strip, "-from", 0, i * 200, 320, i * 200 + 200)
+                self.frames.append(part.zoom(3))
+            self.card = tkinter.PhotoImage(data=base64.b64encode(asset("tall.png"))).subsample(5)
+            self.icon = tkinter.PhotoImage(data=base64.b64encode(asset("installer-portal.png")))
+            self.root.iconphoto(True, self.icon)
+            self.back = self.c.create_image(0, 0, anchor="nw", image=self.frames[0])
+            self.text("", 1, 20)  # loads the font while it can be found
+        finally:
+            if before is None:
+                os.environ.pop("FONTCONFIG_FILE")
+            else:
+                os.environ["FONTCONFIG_FILE"] = before
+        self.todo = queue.Queue()
+        self.gone = False
+        self.tick = 0
+        self.at = 0
+        self.buttons = []
+        self.typed = None
+        self.bar = None
+        self.root.protocol("WM_DELETE_WINDOW", self.leave)
+        self.root.bind("<Key>", self.key)
+
+    # ---- drawing ----
+
+    def text(self, words, y, size, colour=None, x=48, width=540, tag="page", anchor="nw"):
+        for d, c in ((3, self.INK), (0, colour or self.WHITE)):
+            item = self.c.create_text(x + d, y + d, anchor=anchor, text=words, width=width, fill=c, font=("Jersey 10", -size), tags=tag)
+        return item
+
+    def page(self, title, words, options, entry=False):
+        self.c.delete("page", "bar")
+        self.bar = None
+        y = self.c.bbox(self.text(title, 44, 60 if len(title) < 22 else 44))[3] + 18
+        for part in words.split("\n\n"):
+            y = self.c.bbox(self.text(part, y, 30, self.DIM))[3] + 16
+        self.typed = "" if entry else None
+        if entry:
+            self.c.create_rectangle(48, y, 560, y + 56, fill=self.INK, outline=self.BLUE, width=4, tags="page")
+            self.c.create_text(64, y + 28, anchor="w", text="", fill=self.WHITE, font=("Jersey 10", -34), tags=("page", "typed"))
+        self.options = options
+        self.at = 0
+        self.draw_buttons()
+
+    def draw_buttons(self):
+        self.c.delete("button")
+        self.buttons = []
+        x = 48
+        for i, label in enumerate(self.options):
+            on = i == self.at
+            probe = self.c.create_text(0, -100, text=label, font=("Jersey 10", -34), tags="button")
+            box = self.c.bbox(probe)
+            w = box[2] - box[0] + 48
+            y = 510
+            if on:
+                self.c.create_rectangle(x - 6, y - 6, x + w + 6, y + 62, fill=self.WHITE, width=0, tags=("page", "button"))
+            self.c.create_rectangle(x, y, x + w, y + 56, fill=self.BLUE if on else self.PANEL, width=0, tags=("page", "button"))
+            self.c.create_rectangle(x, y + 50, x + w, y + 56, fill="#0c3a78" if on else self.INK, width=0, tags=("page", "button"))
+            self.c.create_text(x + w / 2, y + 25, text=label, fill=self.INK if on else self.WHITE, font=("Jersey 10", -34), tags=("page", "button"))
+            self.buttons.append((x, x + w))
+            x += w + 20
+        self.c.tag_raise("button")
+        self.c.bind("<Button-1>", self.click)
+
+    def draw_bar(self, percent, words):
+        if not self.bar:
+            self.page("Installing", "", [])
+            self.bar = True
+        self.c.delete("bar")
+        self.text(words, 128, 30, self.DIM, tag="bar")
+        for i in range(20):  # from the PC's orange to the Deck's blue
+            lit = percent >= (i + 1) * 5 or (percent >= i * 5 and self.tick % 4 < 2)
+            self.c.create_rectangle(48 + i * 26, 520, 70 + i * 26, 548, fill=(self.ORANGE if i < 10 else self.BLUE) if lit else self.PANEL, width=0, tags="bar")
+        if percent >= 95:  # a place in the library
+            for i in range(4):
+                x = 48 + i * 132
+                self.c.create_rectangle(x, 250, x + 120, 430, fill=self.PANEL, width=0, tags="bar")
+                self.c.create_rectangle(x, 424, x + 120, 430, fill=self.INK, width=0, tags="bar")
+            self.drop = min(getattr(self, "drop", 0) + 0.12, 1)
+            self.c.create_image(180, -180 + 430 * (1 - (1 - self.drop) ** 3), anchor="nw", image=self.card, tags="bar")
+        self.last = percent, words
+
+    def step(self):
+        self.tick += 1
+        self.c.itemconfigure(self.back, image=self.frames[self.tick % 8])
+        if self.bar and self.tick % 2 == 0:
+            self.draw_bar(*self.last)
+        try:
+            while True:
+                work = self.todo.get_nowait()
+                if work is None:
+                    return self.root.destroy()
+                work()
+        except queue.Empty:
+            pass
+        self.root.after(66, self.step)
+        return None
+
+    # ---- mouse, touch and keys ----
+
+    def click(self, e):
+        for i, (a, b) in enumerate(self.buttons):
+            if a <= e.x <= b and 504 <= e.y <= 572:
+                self.pick(i)
+
+    def key(self, e):
+        if self.typed is not None and (len(e.char) == 1 and e.char.isprintable() or e.keysym == "BackSpace"):
+            self.typed = self.typed[:-1] if e.keysym == "BackSpace" else self.typed + e.char
+            self.c.itemconfigure("typed", text="*" * len(self.typed))
+        elif self.buttons and e.keysym in ("Left", "Right", "Tab"):
+            self.at = (self.at + (-1 if e.keysym == "Left" else 1)) % len(self.buttons)
+            self.draw_buttons()
+        elif self.buttons and e.keysym in ("Return", "KP_Enter", "space"):
+            self.pick(self.at)
+
+    def pick(self, i):
+        if self.buttons:
+            self.buttons = []
+            self.answer.put(i)
+
+    def leave(self):
+        self.gone = True
+        if hasattr(self, "answer"):
+            self.answer.put(None)
+        self.root.withdraw()
+
+    # ---- what the installer calls, from its own thread ----
+
+    def question(self, title, words, options, entry=False):
+        if self.gone:
+            return None
+        self.answer = queue.Queue()
+        self.todo.put(lambda: self.page(title, words, options, entry))
+        return self.answer.get()
+
+    def ask(self, text, yes, no):
+        title, _, rest = text.partition("\n\n")
+        return self.question("PC Portal", text, [yes, no]) == 0 if len(title) > 44 else self.question(title, rest, [yes, no]) == 0
+
+    def choose(self, text, options):
+        i = self.question("PC Portal", text, options)
+        return None if i is None else options[i]
+
+    def tell(self, text, error=False):
+        title, _, rest = text.partition("\n\n")
+        if error or len(title) > 44:
+            title, rest = "That did not work" if error else "PC Portal", text
+        self.question(title, rest, ["OK"])
+
+    def finished(self, text):
+        """The last page can go straight back to Gaming Mode."""
+        title, _, rest = text.partition("\n\n")
+        back = shutil.which("steamos-session-select")
+        if self.question(title, rest, ["Return to Gaming Mode", "Stay here"] if back else ["OK"]) == 0 and back:
+            subprocess.Popen([back, "gamescope"], env=clean_env(), start_new_session=True)
+
+    def password(self):
+        i = self.question("Your root password", "The sudo password you set in Desktop Mode, not your Steam one. It is used once and not kept.\n\nSTEAM + X opens the keyboard.", ["Log in", "Back"], entry=True)
+        return self.typed if i == 0 else None
+
+    def progress(self, percent, text):
+        if self.gone:
+            raise Stop("Stopped.")
+        self.todo.put(lambda: self.draw_bar(min(percent, 99), text))
+
+    def close(self):
+        pass
+
+    def run(self, work):
+        """Draws until work, in its own thread, is done. Returns its result."""
+        result = []
+        def job():
+            try:
+                result.append(work())
+            finally:
+                self.todo.put(None)
+        threading.Thread(target=job, daemon=True).start()
+        self.step()
+        self.root.mainloop()
+        return result[0] if result else 1
 
 
 def clean_env():
@@ -190,6 +417,8 @@ def put_in_place(new):
 
 
 def menu_entry():
+    ICON.parent.mkdir(parents=True, exist_ok=True)
+    ICON.write_bytes(asset("installer-portal.png"))
     ENTRY.parent.mkdir(parents=True, exist_ok=True)
     ENTRY.write_text(f'[Desktop Entry]\nType=Application\nName=PC Portal\nComment=Play your PC on this Deck\nExec="{APP}/pc-portal.sh"\n'
                      f"Icon={APP}/art/icon.png\nCategories=Game;\nTerminal=false\n")
@@ -267,9 +496,11 @@ def install(window):
     window.progress(95, "Adding PC Portal to Steam")
     in_steam = add_to_steam()
     window.close()
+    if window.gui:
+        time.sleep(1.5)  # long enough to see it land in the library
     steam = ("PC Portal is in your Steam library, under Non-Steam." if in_steam else
              "One thing is left: in Steam choose Games, Add a Non-Steam Game, tick PC Portal and press Add.")
-    window.tell(f"PC Portal {version()} is installed.\n\n{steam} Return to Gaming Mode and open it there. It walks you through the rest.\n\n"
+    window.finished(f"PC Portal {version()} is installed.\n\n{steam} Return to Gaming Mode and open it there. It walks you through the rest.\n\n"
                 + (f"The streaming part is not here yet ({missing}). PC Portal gets it when you open it.\n\n" if missing else "") +
                 "Before that, on your PC: install Sunshine from app.lizardbyte.dev and give it a user name and password.")
 
@@ -289,6 +520,7 @@ def uninstall(window, keep):
     if not keep:
         shutil.rmtree(CONFIG, ignore_errors=True)
     ENTRY.unlink(missing_ok=True)
+    ICON.unlink(missing_ok=True)
     in_steam = steam_ids()
     for folder, app in in_steam.items():
         for suffix in ART.values():
@@ -298,7 +530,17 @@ def uninstall(window, keep):
 
 def main():
     args = sys.argv[1:]
-    window = Window("--yes" in args)
+    if "--yes" not in args and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        try:
+            window = PixelWindow()
+        except Exception:  # no tkinter here, or no screen: plain windows or text
+            pass
+        else:
+            return window.run(lambda: steps(window, args))
+    return steps(Window("--yes" in args), args)
+
+
+def steps(window, args):
     try:
         if "--uninstall" in args:
             return uninstall(window, "--keep-settings" in args)

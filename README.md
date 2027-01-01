@@ -83,6 +83,17 @@ A pairing made with the Moonlight Flatpak is taken over.
 Add an application named `PC Portal Shut Down` in Sunshine with the command
 `C:\Windows\System32\shutdown.exe /s /t 0`. The app hides it from the games and uses it for the button.
 
+## Games that stay open
+
+Sunshine loses sight of a game that Steam or Epic starts, so it can stay open after you leave it. `host/close.ps1` closes what
+still runs from a game's folder. Copy it to `C:\Program Files\PC Portal` and give each application in Sunshine an undo command
+(run as administrator):
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& 'C:\Program Files\PC Portal\close.ps1' -Dir 'D:\Games\Some Game'"
+
+For the Close all games button, add an application `PC Portal Close Games` that runs `close.ps1 -All`, and list the folders in
+`games.txt` next to the script. Entries that start with `PC Portal ` are never shown as games.
+
 ## Helper at home (optional)
 
 A small Python program for a NAS or another computer that is always on. It adds a speed test, so Auto fits the picture to
