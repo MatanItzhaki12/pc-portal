@@ -314,7 +314,7 @@ test('Moonlight failing: error with retry, last played unchanged', async () => {
 });
 
 test('menu over the stream: new picture reconnects, close game ends it on the PC', async () => {
-  const t = await setup({ home: true }, (w) => w.set({ streamSeconds: 30, currentGame: 3 }));
+  const t = await setup({ home: true }, (w) => w.set({ streamSeconds: 30, stepSeconds: 0.3, currentGame: 3 }));
   const sent = [];
   let act;
   let stopped = 0;
