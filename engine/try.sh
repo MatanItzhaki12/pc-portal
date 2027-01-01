@@ -3,8 +3,8 @@
 set -uo pipefail
 echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/fast
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb libgl1 libegl1 libva2 libva-drm2 libva-x11-2 libvulkan1 libdrm2 libgbm1 \
-  libx11-6 libx11-xcb1 libasound2t64 libpulse0 libstdc++6 >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb libgl1 libegl1 libopengl0 libva2 libva-drm2 libva-x11-2 libvulkan1 libdrm2 libgbm1 \
+  libx11-6 libx11-xcb1 libxcb1 libwayland-client0 libwayland-cursor0 libwayland-egl1 libasound2t64 libpulse0 libstdc++6 >/dev/null
 E=/out/engine/pc-portal-engine
 export XDG_CONFIG_HOME=/tmp/config HOME=/tmp
 Xvfb :9 -screen 0 1280x800x24 >/dev/null 2>&1 & export DISPLAY=:9; sleep 2
